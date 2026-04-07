@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.1] - 2026-04-07
+
+### Fixed
+- **SVG rendering override** — Penpot's `createShapeFromSvg` was inferring fills/strokes from SVG attributes, causing `noFill` shapes to render as white. Now fills/strokes are explicitly applied via the Penpot API after shape creation
+- **Transparent shapes** — shapes with `noFill` now have `shape.fills = []` to ensure full transparency in Penpot (map outlines, decorative borders)
+
+### Added
+- **Glow effect support** — `effectLst > glow` is now parsed from PPTX shapes (radius, color, opacity). Applied as:
+  - SVG `<filter>` with `feGaussianBlur + feColorMatrix + feMerge` for accurate rendering
+  - Penpot shadow with zero offset + blur as fallback
+  - Automatic SVG viewport padding to prevent glow clipping
+- **GlowEffect type** — new interface in `types.ts` with `color`, `opacity`, `radius` properties
+- **parseGlow()** — new parser function extracting glow data from OOXML `effectLst` elements
+- **ShapeElement metadata** — extended with `fill`, `gradient`, `stroke`, `strokeWidth`, `noFill`, `opacity`, `glow` for explicit API-driven styling
+
 ## [0.4.0] - 2026-04-07
 
 ### Added
