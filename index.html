@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Penpot IO v0.1.0</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/src/ui.css" />
+</head>
+
+<body>
+  <div id="app">
+
+    <!-- File Upload Section -->
+    <section class="section">
+      <label class="section-label">Import File</label>
+
+      <div id="dropzone" class="dropzone">
+        <div class="dropzone-icon">📄</div>
+        <div class="dropzone-text">
+          <strong>Drop .pptx file here</strong><br>
+          or click to browse
+        </div>
+        <div class="dropzone-hint">PowerPoint presentations</div>
+      </div>
+
+      <input type="file" id="file-input" accept=".pptx" style="display:none" />
+
+      <!-- File Info (shown after file loaded) -->
+      <div id="file-info" class="file-info">
+        <div class="file-info-row">
+          <span id="file-name" class="file-name"></span>
+          <button id="btn-clear" class="btn-clear" title="Remove file">✕</button>
+        </div>
+        <div class="file-info-row">
+          <span id="file-size" class="file-size"></span>
+          <span id="file-meta" class="file-meta"></span>
+        </div>
+      </div>
+
+      <!-- Slides preview -->
+      <div id="slides-preview" class="slides-preview">
+        <div id="slides-list"></div>
+      </div>
+    </section>
+
+    <!-- Import Options -->
+    <section id="options" class="section options">
+      <label class="section-label">Options</label>
+
+      <div class="field-row">
+        <div class="field">
+          <label class="field-label">Layout</label>
+          <select id="opt-layout" class="field-select">
+            <option value="horizontal">Horizontal</option>
+            <option value="vertical">Vertical</option>
+            <option value="grid">Grid (3 col)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">Spacing (px)</label>
+          <input id="opt-spacing" class="field-input" type="number" value="100" min="0" max="1000" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label">Scale <span id="val-scale" class="file-size">100%</span></label>
+        <input id="opt-scale" type="range" min="0.25" max="3" value="1" step="0.05"
+          style="width:100%;accent-color:var(--accent)" />
+      </div>
+
+      <label class="toggle">
+        <input type="checkbox" id="opt-frames" checked />
+        <span>Create slide backgrounds</span>
+      </label>
+    </section>
+
+    <!-- Import Button & Status -->
+    <section class="section">
+      <button id="btn-import" class="btn-import" disabled>Import to Canvas</button>
+
+      <div id="progress" class="progress">
+        <div class="progress-bar">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+        <span id="progress-text" class="progress-text"></span>
+      </div>
+
+      <div id="status" class="status"></div>
+    </section>
+
+    <div class="footer">Penpot IO v0.1.0 — Import & Export for Penpot</div>
+
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+
+</html>
