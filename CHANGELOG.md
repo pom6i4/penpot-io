@@ -32,9 +32,15 @@ All notable changes to this project will be documented in this file.
 - **Root cause**: Master shapes may inherit fill from theme (`schemeClr`) which is not fully resolved
 - **Fix**: Implement theme color resolution chain (scheme → theme → layout → slide override)
 
+#### P6 — Compound vector letters broken (ТЕХНОДИНАМИКА)
+- **Problem**: Letters with holes (О, Д, А) are composed of 2+ custGeom shapes in a sub-group. Inner cutout shape renders as separate stroke, breaking the letter appearance
+- **Example**: "ТЕХНОДИНАМИКА" on Slide 1 — each letter is a `Полилиния: фигура` with `noFill` + stroke (`schemeClr bg1 lumMod 75%`) + glow (`#3F8DA6` 40%). Letters with holes are `grpSp` containing 2 shapes
+- **Root cause**: Sub-groups flatten each child into independent SVG shapes. The inner shape (cutout) should form a compound path with the outer shape using `fill-rule: evenodd` or should be combined into a single `<path>` element
+- **Fix**: When a group contains only custGeom shapes that are all noFill+stroke, combine their paths into a single SVG with compound path (M...Z M...Z) and apply `fill-rule: evenodd`
+
 ### 🗺️ Roadmap (next priorities)
 
-1. **v0.4.2** — Filter hidden elements & template placeholders (P1, P2, P3)
+1. **v0.4.2** — Filter hidden elements & template placeholders (P1, P2, P3) + compound vector letters (P6)
 2. **v0.4.3** — Theme color resolution for master/layout shapes (P5)
 3. **v0.5.0** — EMF/WMF → SVG via WASM (P4)
 4. **v0.5.x** — Export improvements: custGeom round-trip, gradient export
