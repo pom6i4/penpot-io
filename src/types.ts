@@ -68,6 +68,7 @@ interface BaseElement {
     rotation?: number; // degrees
     opacity?: number;  // 0-1
     shadow?: ShadowEffect;
+    glow?: GlowEffect;
 }
 
 export interface GradientStop {
@@ -88,6 +89,12 @@ export interface ShadowEffect {
     blurRadius: number; // px
     offsetX: number;    // px
     offsetY: number;    // px
+}
+
+export interface GlowEffect {
+    color: string;
+    opacity: number;  // 0-1
+    radius: number;   // px
 }
 
 export interface RectElement extends BaseElement {

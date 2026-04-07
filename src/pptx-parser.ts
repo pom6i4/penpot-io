@@ -8,7 +8,7 @@
 import JSZip from "jszip";
 import type {
     SlideData, SlideElement, TextElement, RectElement, EllipseElement,
-    ImageElement, GroupElement, GradientFill, GradientStop, ShadowEffect
+    ImageElement, GroupElement, GradientFill, GradientStop, ShadowEffect, GlowEffect
 } from "./types";
 
 // EMU (English Metric Units) → pixels conversion
@@ -344,6 +344,23 @@ function parseShadow(effectLst: Element | null): ShadowEffect | undefined {
         blurRadius: emuToPx(blurRad),
         offsetX: Math.round(distPx * Math.cos(angleRad)),
         offsetY: Math.round(distPx * Math.sin(angleRad)),
+    };
+}
+
+function parseGlow(effectLst: Element | null): GlowEffect | undefined {
+    if (!effectLst) return undefined;
+
+    const glow = effectLst.querySelector("glow");
+    if (!glow) return undefined;
+
+    const rad = parseInt(glow.getAttribute("rad") || "0", 10);
+    const color = parseColor(glow, "#FFFFFF");
+    const opacity = parseAlpha(glow);
+
+    return {
+        color,
+        opacity,
+        radius: emuToPx(rad),
     };
 }
 
@@ -777,6 +794,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
             const fillResult = parseFill(spPr);
             const { stroke, strokeWidth } = parseStroke(spPr);
             const shadow = parseShadow(spPr.querySelector("effectLst"));
+            const glow = parseGlow(spPr.querySelector("effectLst"));
             const cornerRadius = getCornerRadius(spPr);
             const nvSpPr = sp.querySelector("nvSpPr cNvPr");
             const shapeName = nvSpPr?.getAttribute("name") || "Shape";
@@ -809,22 +827,42 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                         x, y, width: w, height: h,
                         svg: svgStr,
                         fill, gradient, stroke, strokeWidth,
-                        opacity,
+                        opacity, glow,
                         rotation: rotation || undefined,
                         shadow,
                     } as any);
                 }
             } else if (custGeom && w > 2 && h > 2 && isNoFill && hasStroke) {
-                // noFill but HAS stroke → create stroke-only SVG
+                // noFill but HAS stroke → create stroke-only SVG (with optional glow)
                 const pathD = custGeomToSvgPath(custGeom, w, h);
                 if (pathD) {
-                    const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" /></svg>`;
+                    // Add extra padding for glow effect to avoid clipping
+                    const glowPad = glow ? glow.radius * 2 : 0;
+                    const svgW = w + glowPad * 2;
+                    const svgH = h + glowPad * 2;
+                    let filterDef = '';
+                    let filterAttr = '';
+                    if (glow) {
+                        const hexClr = glow.color.replace('#', '');
+                        const r = parseInt(hexClr.substring(0,2), 16) / 255;
+                        const g = parseInt(hexClr.substring(2,4), 16) / 255;
+                        const b = parseInt(hexClr.substring(4,6), 16) / 255;
+                        filterDef = `<defs><filter id="glow" x="-50%" y="-50%" width="200%" height="200%">` +
+                            `<feGaussianBlur in="SourceGraphic" stdDeviation="${glow.radius * 0.5}" result="blur"/>` +
+                            `<feColorMatrix in="blur" type="matrix" values="${r} 0 0 0 0  0 ${g} 0 0 0  0 0 ${b} 0 0  0 0 0 ${glow.opacity} 0" result="glowColor"/>` +
+                            `<feMerge><feMergeNode in="glowColor"/><feMergeNode in="SourceGraphic"/></feMerge>` +
+                            `</filter></defs>`;
+                        filterAttr = ' filter="url(#glow)"';
+                    }
+                    const transform = glowPad > 0 ? ` transform="translate(${glowPad},${glowPad})"` : '';
+                    const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}">${filterDef}<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}"${filterAttr}${transform} /></svg>`;
                     result.push({
                         type: "shape",
                         name: shapeName,
-                        x, y, width: w, height: h,
+                        x: x - glowPad, y: y - glowPad, width: svgW, height: svgH,
                         svg: svgStr,
                         noFill: true, stroke, strokeWidth,
+                        glow,
                         rotation: rotation || undefined,
                         shadow,
                     } as any);

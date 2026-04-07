@@ -466,6 +466,23 @@ async function createElement(el: SlideElement, offsetX: number, offsetY: number,
                         if (el.opacity !== undefined && el.opacity < 1) {
                             (shape as any).opacity = el.opacity;
                         }
+
+                        // Apply glow as Penpot shadow (zero offset + blur)
+                        if (el.glow) {
+                            try {
+                                (shape as any).shadows = [{
+                                    style: "drop-shadow",
+                                    offsetX: 0,
+                                    offsetY: 0,
+                                    blur: el.glow.radius,
+                                    spread: el.glow.radius * 0.3,
+                                    color: {
+                                        color: el.glow.color,
+                                        opacity: el.glow.opacity,
+                                    },
+                                }] as any;
+                            } catch (_) { }
+                        }
                     } catch (_) { }
 
                     // If shape is a group (createShapeFromSvg returns group for complex SVG),
