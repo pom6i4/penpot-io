@@ -1163,10 +1163,35 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                 const hasPlaceholder = !!child.querySelector("nvSpPr ph, nvPicPr ph, nvGrpSpPr ph");
                 if (hasPlaceholder) continue;
 
-                // Skip think-cell data
+                // Skip hidden elements (cNvPr hidden="1")
                 const nvCNvPr = child.querySelector("nvSpPr cNvPr, nvPicPr cNvPr, nvGrpSpPr cNvPr");
                 const elName = nvCNvPr?.getAttribute("name") || "";
+                const isHidden = nvCNvPr?.getAttribute("hidden") === "1";
+                if (isHidden) continue;
+
+                // Skip think-cell data
                 if (elName.includes("think-cell")) continue;
+
+                // Skip common template/layout placeholder patterns
+                // These are non-ph shapes in layouts that serve as template hints
+                const TEMPLATE_NAME_PATTERNS = [
+                    "Footnote", "Source", "On-page tracker", "Unit of measure",
+                    "Slide Title", "Subtitle", "Date Placeholder", "Footer Placeholder",
+                ];
+                const isTemplateName = TEMPLATE_NAME_PATTERNS.some(p =>
+                    elName.toLowerCase().includes(p.toLowerCase())
+                );
+                if (isTemplateName) continue;
+
+                // Skip shapes with template text content ("Click to edit", "Образец", etc.)
+                const allText = Array.from(child.querySelectorAll("t"))
+                    .map(t => t.textContent || "").join(" ");
+                const TEMPLATE_TEXT_PATTERNS = [
+                    "Click to edit", "Образец заголовка", "Образец текста",
+                    "‹#›", "Сноска",
+                ];
+                const isTemplateText = TEMPLATE_TEXT_PATTERNS.some(p => allText.includes(p));
+                if (isTemplateText) continue;
 
                 if (tag === "sp") {
                     els.push(...parseShapeElement(child));

@@ -2,6 +2,46 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — Known Issues & Roadmap
+
+### 🐛 Known Issues (discovered during testing with complex PPTX)
+
+#### P1 — Hidden layout/master elements rendered visibly
+- **Problem**: Shapes in Slide Layout with `cNvPr hidden="1"` are imported instead of being skipped
+- **Example**: "TRACKER", "Unit of measure" labels from slideLayout23 appear on Slide 2
+- **Root cause**: `parseSpTreeElements()` and `parseShapeElement()` do not check the `hidden` attribute on `cNvPr`
+- **Fix**: Add `if (cNvPr?.getAttribute("hidden") === "1") continue;` filter
+
+#### P2 — Template placeholder text from Layout/Master
+- **Problem**: Non-placeholder shapes in Slide Layout (Footnote, Source, AutoShape with "Title Unit of measure") are imported as visible content, but in PowerPoint they serve as template hints that are typically overridden or invisible
+- **Example**: "1 Сноска", "Источник: Анализ...", "Title Unit of measure" appear on Slide 2
+- **Root cause**: These shapes have no `<p:ph>` placeholder tag but contain template text (e.g., "Click to edit Master title style", "Сноска") that PowerPoint hides by default
+- **Fix**: Filter layout shapes that contain known template patterns ("Click to edit", "Сноска", "Источник:") OR that have names matching common template naming conventions ("Footnote", "Source", "On-page tracker")
+
+#### P3 — Slide number placeholder text
+- **Problem**: `<p:ph type="sldNum">` renders as "‹#›" literal text instead of actual page number
+- **Fix**: Detect `sldNum` placeholder type and substitute with actual slide index
+
+#### P4 — EMF/WMF vector graphics not supported
+- **Problem**: Logos and vector graphics embedded as EMF/WMF (Windows Metafile) are skipped
+- **Status**: Requires compiling `libemf2svg` (C library) to WebAssembly via Emscripten
+- **Workaround**: Users should manually add logos as PNG/SVG
+
+#### P5 — custGeom shapes with incorrect fill/opacity
+- **Problem**: Some custom geometry shapes from master/layout render with incorrect fill colors or missing transparency (gray artifacts on Slide 1 background)
+- **Root cause**: Master shapes may inherit fill from theme (`schemeClr`) which is not fully resolved
+- **Fix**: Implement theme color resolution chain (scheme → theme → layout → slide override)
+
+### 🗺️ Roadmap (next priorities)
+
+1. **v0.4.2** — Filter hidden elements & template placeholders (P1, P2, P3)
+2. **v0.4.3** — Theme color resolution for master/layout shapes (P5)
+3. **v0.5.0** — EMF/WMF → SVG via WASM (P4)
+4. **v0.5.x** — Export improvements: custGeom round-trip, gradient export
+5. **v0.6.0** — Animation metadata preservation (slide transitions)
+
+---
+
 ## [0.4.1] - 2026-04-07
 
 ### Fixed
