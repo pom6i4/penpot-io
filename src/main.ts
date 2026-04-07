@@ -2,10 +2,12 @@
  * main.ts — UI logic for penpot-io plugin.
  *
  * Handles file drop/select, PPTX/PDF parsing, and communication with plugin sandbox.
+ * Supports password-protected PPTX (ECMA-376) and PDF files.
  */
 
 import { parsePptx } from "./pptx-parser";
 import { parsePdf } from "./pdf-parser";
+import { isOLE2, decryptOffice } from "./office-crypto";
 import type { SlideData, ImportOptions, PluginMessage } from "./types";
 
 // ─── Theme ────────────────────────────────────────────────
@@ -14,7 +16,6 @@ const urlParams = new URLSearchParams(window.location.search);
 const theme = urlParams.get("theme") || "dark";
 document.documentElement.setAttribute("data-theme", theme);
 
-// Listen for theme changes from plugin
 window.addEventListener("message", (event) => {
     const msg = event.data as PluginMessage;
     if (msg?.kind === "themechange") {
@@ -30,6 +31,8 @@ window.addEventListener("message", (event) => {
 let parsedSlides: SlideData[] = [];
 let fileBuffer: ArrayBuffer | null = null;
 let fileName = "";
+let fileExt = "";
+let needsPassword: "ole2" | "pdf" | null = null;
 
 // ─── DOM Elements ─────────────────────────────────────────
 
@@ -53,6 +56,9 @@ const statusEl = document.getElementById("status") as HTMLDivElement;
 const progressEl = document.getElementById("progress") as HTMLDivElement;
 const progressFill = document.getElementById("progress-fill") as HTMLDivElement;
 const progressText = document.getElementById("progress-text") as HTMLSpanElement;
+const passwordSection = document.getElementById("password-section") as HTMLDivElement;
+const passwordInput = document.getElementById("password-input") as HTMLInputElement;
+const btnUnlock = document.getElementById("btn-unlock") as HTMLButtonElement;
 
 // ─── Drop Zone ────────────────────────────────────────────
 
@@ -81,30 +87,100 @@ fileInput.addEventListener("change", () => {
 
 btnClear.addEventListener("click", clearFile);
 
+// ─── Password unlock ─────────────────────────────────────
+
+btnUnlock.addEventListener("click", () => tryUnlock());
+passwordInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") tryUnlock();
+});
+
+async function tryUnlock() {
+    const password = passwordInput.value;
+    if (!password || !fileBuffer) return;
+
+    hidePasswordSection();
+    showStatus("", "info");
+
+    try {
+        if (needsPassword === "ole2") {
+            showProgress("Decrypting…", 20);
+            const decrypted = await decryptOffice(fileBuffer, password);
+
+            showProgress("Parsing PPTX…", 50);
+            parsedSlides = await parsePptx(decrypted.buffer as ArrayBuffer, (msg) => {
+                progressText.textContent = msg;
+            });
+        } else if (needsPassword === "pdf") {
+            showProgress("Decrypting PDF…", 20);
+            parsedSlides = await parsePdf(fileBuffer, (msg) => {
+                progressText.textContent = msg;
+            }, password);
+        }
+
+        needsPassword = null;
+        showProgress("Done!", 100);
+        setTimeout(() => hideProgress(), 500);
+        showFileResult();
+
+    } catch (err: any) {
+        hideProgress();
+        const msg = err?.message || String(err);
+        if (msg.includes("Wrong password") || msg.includes("password")) {
+            showStatus("⛔ Wrong password. Try again.", "error");
+            showPasswordSection();
+        } else {
+            showStatus(`Parse error: ${msg}`, "error");
+        }
+        console.error("[penpot-io] Unlock error:", err);
+    }
+}
+
 // ─── Process File ─────────────────────────────────────────
 
 async function processFile(file: File) {
-    const ext = file.name.toLowerCase().split(".").pop() || "";
-    if (!['pptx', 'pdf'].includes(ext)) {
+    fileExt = file.name.toLowerCase().split(".").pop() || "";
+    if (!["pptx", "pdf"].includes(fileExt)) {
         showStatus("Supported formats: .pptx, .pdf", "error");
         return;
     }
 
     fileName = file.name;
-    showStatus("", "info"); // hide
-
-    // Show progress
+    needsPassword = null;
+    showStatus("", "info");
+    hidePasswordSection();
     showProgress("Reading file…", 10);
 
     try {
         fileBuffer = await file.arrayBuffer();
+        const header = new Uint8Array(fileBuffer.slice(0, 8));
 
-        if (ext === "pptx") {
+        // ─── OLE2 = password-protected Office file ────────
+        if (isOLE2(header)) {
+            hideProgress();
+            needsPassword = "ole2";
+            showPasswordSection();
+            dropzone.style.display = "none";
+            fileNameEl.textContent = file.name;
+            fileSizeEl.textContent = formatSize(file.size);
+            fileMetaEl.textContent = "🔒 encrypted";
+            fileInfo.classList.add("visible");
+            return;
+        }
+
+        // PPTX must be a valid ZIP
+        if (fileExt === "pptx" && (header[0] !== 0x50 || header[1] !== 0x4B)) {
+            showStatus("⛔ Invalid file — not a valid PPTX.", "error");
+            hideProgress();
+            return;
+        }
+
+        // ─── Parse normally ───────────────────────────────
+        if (fileExt === "pptx") {
             showProgress("Parsing PPTX…", 30);
             parsedSlides = await parsePptx(fileBuffer, (msg) => {
                 progressText.textContent = msg;
             });
-        } else if (ext === "pdf") {
+        } else if (fileExt === "pdf") {
             showProgress("Parsing PDF…", 30);
             parsedSlides = await parsePdf(fileBuffer, (msg) => {
                 progressText.textContent = msg;
@@ -113,28 +189,39 @@ async function processFile(file: File) {
 
         showProgress("Done!", 100);
         setTimeout(() => hideProgress(), 500);
+        showFileResult();
 
-        // Update UI
-        const unitName = ext === "pdf" ? "pages" : "slides";
-        fileNameEl.textContent = file.name;
-        fileSizeEl.textContent = formatSize(file.size);
-        fileMetaEl.textContent = `${parsedSlides.length} ${unitName}, ${parsedSlides.reduce((s, sl) => s + sl.elements.length, 0)} elements`;
-        fileInfo.classList.add("visible");
-
-        // Show slides preview
-        renderSlidesPreview();
-
-        // Show options
-        optionsEl.classList.add("visible");
-        btnImport.disabled = false;
-        dropzone.style.display = "none";
-
-    } catch (err) {
+    } catch (err: any) {
         hideProgress();
-        const msg = err instanceof Error ? err.message : String(err);
-        showStatus(`Parse error: ${msg}`, "error");
+        // pdf.js PasswordException
+        if (err?.name === "PasswordException" || err?.message?.includes("password")) {
+            needsPassword = "pdf";
+            showPasswordSection();
+            dropzone.style.display = "none";
+            fileNameEl.textContent = file.name;
+            fileSizeEl.textContent = formatSize(file.size);
+            fileMetaEl.textContent = "🔒 encrypted";
+            fileInfo.classList.add("visible");
+        } else {
+            const msg = err instanceof Error ? err.message : String(err);
+            showStatus(`Parse error: ${msg}`, "error");
+        }
         console.error("[penpot-io] Parse error:", err);
     }
+}
+
+// ─── UI Helpers ───────────────────────────────────────────
+
+function showFileResult() {
+    const unitName = fileExt === "pdf" ? "pages" : "slides";
+    fileNameEl.textContent = fileName;
+    fileSizeEl.textContent = formatSize(fileBuffer?.byteLength || 0);
+    fileMetaEl.textContent = `${parsedSlides.length} ${unitName}, ${parsedSlides.reduce((s, sl) => s + sl.elements.length, 0)} elements`;
+    fileInfo.classList.add("visible");
+    renderSlidesPreview();
+    optionsEl.classList.add("visible");
+    btnImport.disabled = false;
+    dropzone.style.display = "none";
 }
 
 function renderSlidesPreview() {
@@ -156,14 +243,28 @@ function clearFile() {
     parsedSlides = [];
     fileBuffer = null;
     fileName = "";
+    fileExt = "";
+    needsPassword = null;
     fileInput.value = "";
+    passwordInput.value = "";
 
     fileInfo.classList.remove("visible");
     slidesPreview.classList.remove("visible");
     optionsEl.classList.remove("visible");
+    hidePasswordSection();
     btnImport.disabled = true;
     dropzone.style.display = "";
     showStatus("", "info");
+}
+
+function showPasswordSection() {
+    passwordSection.classList.add("visible");
+    passwordInput.value = "";
+    passwordInput.focus();
+}
+
+function hidePasswordSection() {
+    passwordSection.classList.remove("visible");
 }
 
 // ─── Import ───────────────────────────────────────────────
@@ -181,7 +282,6 @@ btnImport.addEventListener("click", () => {
     showStatus("Importing to Penpot…", "info");
     btnImport.disabled = true;
 
-    // Send to plugin sandbox
     parent.postMessage({
         kind: "import",
         slides: parsedSlides,

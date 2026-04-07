@@ -4,17 +4,23 @@ Open-source import & export plugin for [Penpot](https://penpot.app) — the open
 
 ## Features
 
-### Import (v0.1.0)
+### Import (v0.2.0)
 - **PPTX** — PowerPoint presentations parsed client-side (no server needed)
   - Shapes with fill colors
   - Text with font size, weight, color, alignment
   - Embedded images
   - Slide backgrounds
-  - Layout: horizontal / vertical / grid
-  - Configurable scale and spacing
+- **PDF** — PDF documents rendered via pdf.js
+  - High-quality page rendering (2x scale)
+  - Text extraction with position mapping
+- **Password-protected files** — both PPTX and PDF
+  - PPTX: ECMA-376 Standard & Agile Encryption (Web Crypto API)
+  - PDF: native pdf.js password support
+- **Layout**: horizontal / vertical / grid
+- **Configurable** scale and spacing
+- **Dark/light** theme support
 
 ### Planned
-- PDF import
 - SVG batch import
 - Figma JSON import
 - Export to PPTX
@@ -46,13 +52,16 @@ https://design.polden.studio/plugins/io/manifest.json
 
 ```
 src/
-├── plugin.ts      # Penpot sandbox — creates shapes via API
-├── main.ts        # UI logic — file handling, parsing, messaging
-├── pptx-parser.ts # Client-side PPTX parser (JSZip + XML)
-├── types.ts       # Shared types
-└── ui.css         # UI styles (dark/light theme)
+├── plugin.ts        # Penpot sandbox — creates shapes via API
+├── main.ts          # UI logic — file handling, password flow, messaging
+├── pptx-parser.ts   # Client-side PPTX parser (JSZip + XML)
+├── pdf-parser.ts    # Client-side PDF parser (pdf.js)
+├── office-crypto.ts # ECMA-376 encryption decryptor (cfb + Web Crypto)
+├── types.ts         # Shared types
+└── ui.css           # UI styles (dark/light theme)
 ```
 
 ## License
 
 MIT — Roman Kuligin
+

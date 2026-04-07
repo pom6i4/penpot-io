@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Penpot IO v0.1.0</title>
+  <title>Penpot IO v0.2.0</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -89,10 +89,19 @@
         <span id="progress-text" class="progress-text"></span>
       </div>
 
+      <!-- Password input (shown for encrypted files) -->
+      <div id="password-section" class="password-section">
+        <label class="field-label">🔒 File is password-protected</label>
+        <div class="password-row">
+          <input id="password-input" type="password" class="field-input" placeholder="Enter password…" />
+          <button id="btn-unlock" class="btn-unlock">Unlock</button>
+        </div>
+      </div>
+
       <div id="status" class="status"></div>
     </section>
 
-    <div class="footer">Penpot IO v0.1.0 — Import & Export for Penpot</div>
+    <div class="footer">Penpot IO v0.2.0 — Import & Export for Penpot</div>
 
   </div>
   <script type="module" src="/src/main.ts"></script>

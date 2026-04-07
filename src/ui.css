@@ -370,6 +370,46 @@ body {
     text-align: center;
 }
 
+/* ─── Password Section ─────────────────────────── */
+
+.password-section {
+    display: none;
+    margin-top: 12px;
+    padding: 12px;
+    background: rgba(255, 152, 0, 0.1);
+    border: 1px solid rgba(255, 152, 0, 0.3);
+    border-radius: var(--radius-sm);
+}
+
+.password-section.visible { display: block; }
+
+.password-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.password-row .field-input {
+    flex: 1;
+}
+
+.btn-unlock {
+    padding: 6px 14px;
+    background: var(--warning);
+    color: #000;
+    border: none;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+}
+
+.btn-unlock:hover {
+    background: #ffb74d;
+}
+
 /* ─── Footer ───────────────────────────────────── */
 
 .footer {

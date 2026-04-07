@@ -161,7 +161,21 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
     const log = onProgress || (() => {});
 
     log("Unpacking PPTX…");
-    const zip = await JSZip.loadAsync(buffer);
+    console.log("[penpot-io] Buffer size:", buffer.byteLength, "bytes");
+
+    // Convert to Uint8Array — JSZip works more reliably with typed arrays in iframe contexts
+    const data = new Uint8Array(buffer);
+
+    // Validate ZIP signature (PK\x03\x04)
+    if (data.length < 4 || data[0] !== 0x50 || data[1] !== 0x4B) {
+        // Check for OLE2 compound document (password-protected Office files)
+        if (data[0] === 0xD0 && data[1] === 0xCF && data[2] === 0x11 && data[3] === 0xE0) {
+            throw new Error("File is password-protected. Remove the password in PowerPoint first, then re-export.");
+        }
+        throw new Error("File is not a valid ZIP/PPTX (wrong magic bytes)");
+    }
+
+    const zip = await JSZip.loadAsync(data);
 
     // Read presentation.xml to get slide order
     const presFile = zip.file("ppt/presentation.xml");

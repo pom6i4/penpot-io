@@ -21,11 +21,15 @@ const RENDER_SCALE = 2; // 2x for crisp images
 export async function parsePdf(
     buffer: ArrayBuffer,
     onProgress?: (msg: string) => void,
+    password?: string,
 ): Promise<SlideData[]> {
     const log = onProgress || (() => {});
 
     log("Loading PDF…");
-    const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+    const docParams: any = { data: buffer };
+    if (password) docParams.password = password;
+
+    const pdf = await pdfjsLib.getDocument(docParams).promise;
     const numPages = pdf.numPages;
 
     log(`Found ${numPages} pages`);
