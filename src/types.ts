@@ -9,6 +9,11 @@ export interface ImportMessage {
     options: ImportOptions;
 }
 
+/** Message from UI → Plugin: export boards */
+export interface ExportMessage {
+    kind: "export";
+}
+
 /** Message from Plugin → UI: result */
 export interface ResultMessage {
     kind: "result";
@@ -18,13 +23,20 @@ export interface ResultMessage {
     error?: string;
 }
 
+/** Message from Plugin → UI: export data */
+export interface ExportDataMessage {
+    kind: "exportData";
+    slides: SlideData[];
+    fileName: string;
+}
+
 /** Message from Plugin → UI: theme change */
 export interface ThemeMessage {
     kind: "themechange";
     theme: string;
 }
 
-export type PluginMessage = ImportMessage | ResultMessage | ThemeMessage;
+export type PluginMessage = ImportMessage | ExportMessage | ResultMessage | ExportDataMessage | ThemeMessage;
 
 /** A parsed slide ready for Penpot */
 export interface SlideData {
@@ -33,14 +45,19 @@ export interface SlideData {
     height: number;  // px
     elements: SlideElement[];
     background?: string; // hex color
+    backgroundGradient?: GradientFill;
+    backgroundImage?: string; // data URL
 }
 
 export type SlideElement =
     | RectElement
+    | EllipseElement
     | TextElement
     | ImageElement
     | ShapeElement
-    | LineElement;
+    | LineElement
+    | GroupElement
+    | ConnectorElement;
 
 interface BaseElement {
     name: string;
@@ -49,12 +66,43 @@ interface BaseElement {
     width: number;
     height: number;
     rotation?: number; // degrees
+    opacity?: number;  // 0-1
+    shadow?: ShadowEffect;
+}
+
+export interface GradientStop {
+    color: string;
+    position: number; // 0-100
+    opacity?: number;
+}
+
+export interface GradientFill {
+    type: "linear" | "radial";
+    angle?: number;  // degrees, for linear
+    stops: GradientStop[];
+}
+
+export interface ShadowEffect {
+    color: string;
+    opacity: number;   // 0-1
+    blurRadius: number; // px
+    offsetX: number;    // px
+    offsetY: number;    // px
 }
 
 export interface RectElement extends BaseElement {
     type: "rect";
-    fill: string;
+    fill?: string;
+    gradient?: GradientFill;
     cornerRadius?: number;
+    stroke?: string;
+    strokeWidth?: number;
+}
+
+export interface EllipseElement extends BaseElement {
+    type: "ellipse";
+    fill?: string;
+    gradient?: GradientFill;
     stroke?: string;
     strokeWidth?: number;
 }
@@ -67,8 +115,14 @@ export interface TextElement extends BaseElement {
     fontFamily?: string;
     color: string;
     align?: "left" | "center" | "right";
+    verticalAlign?: "top" | "middle" | "bottom";
     bold?: boolean;
     italic?: boolean;
+    lineHeight?: number; // multiplier, e.g. 1.2
+    paddingTop?: number;
+    paddingRight?: number;
+    paddingBottom?: number;
+    paddingLeft?: number;
 }
 
 export interface ImageElement extends BaseElement {
@@ -88,6 +142,21 @@ export interface LineElement extends BaseElement {
     y2: number;
     stroke: string;
     strokeWidth: number;
+}
+
+export interface GroupElement extends BaseElement {
+    type: "group";
+    children: SlideElement[];
+}
+
+export interface ConnectorElement extends BaseElement {
+    type: "connector";
+    x2: number;
+    y2: number;
+    stroke: string;
+    strokeWidth: number;
+    headEnd?: "arrow" | "diamond" | "oval" | "none";
+    tailEnd?: "arrow" | "diamond" | "oval" | "none";
 }
 
 export interface ImportOptions {

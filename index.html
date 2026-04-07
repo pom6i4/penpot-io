@@ -1,110 +1,214 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Penpot IO v0.2.0</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/src/ui.css" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Penpot IO</title>
+    <link rel="stylesheet" href="./src/ui.css" />
 </head>
-
 <body>
-  <div id="app">
+    <div class="plugin-container">
 
-    <!-- File Upload Section -->
-    <section class="section">
-      <label class="section-label">Import File</label>
+        <!-- Header -->
+        <header class="plugin-header">
+            <h1 class="plugin-title">
+                <svg class="logo-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                    <line x1="10" y1="12" x2="10" y2="18"/>
+                    <line x1="14" y1="12" x2="14" y2="18"/>
+                    <line x1="10" y1="15" x2="14" y2="15"/>
+                </svg>
+                Penpot IO
+            </h1>
+            <span class="version-badge">v0.3.0</span>
+        </header>
 
-      <div id="dropzone" class="dropzone">
-        <div class="dropzone-icon">📄</div>
-        <div class="dropzone-text">
-          <strong>Drop file here</strong><br>
-          or click to browse
+        <!-- Tabs -->
+        <nav class="tabs">
+            <button class="tab active" id="tab-import">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                Import
+            </button>
+            <button class="tab" id="tab-export">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                Export
+            </button>
+        </nav>
+
+        <!-- IMPORT Panel -->
+        <div class="tab-panel active" id="panel-import">
+
+            <!-- Drop Zone -->
+            <div class="dropzone" id="dropzone">
+                <svg class="drop-icon" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                    <line x1="12" y1="18" x2="12" y2="12"/>
+                    <polyline points="9 15 12 12 15 15"/>
+                </svg>
+                <span class="drop-text">Drop file here</span>
+                <span class="drop-hint">.pptx &middot; .pdf</span>
+                <input type="file" id="file-input" accept=".pptx,.pdf" hidden />
+            </div>
+
+            <!-- Password section -->
+            <div class="password-section" id="password-section">
+                <div class="password-label">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <rect x="3" y="11" width="18" height="11" rx="2"/>
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                    </svg>
+                    File is password-protected
+                </div>
+                <div class="password-row">
+                    <div class="password-input-wrap">
+                        <input type="password" id="password-input" class="password-input" placeholder="Enter password…" />
+                        <button type="button" class="btn-eye" id="btn-eye" title="Show password">
+                            <svg id="eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                <circle cx="12" cy="12" r="3"/>
+                            </svg>
+                            <svg id="eye-closed" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none">
+                                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                <line x1="1" y1="1" x2="23" y2="23"/>
+                            </svg>
+                        </button>
+                    </div>
+                    <button class="btn btn-unlock" id="btn-unlock">Unlock</button>
+                </div>
+            </div>
+
+            <!-- File info -->
+            <div class="file-info" id="file-info">
+                <div class="file-info-row">
+                    <span class="file-name" id="file-name"></span>
+                    <button class="btn-icon" id="btn-clear" title="Clear">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                </div>
+                <div class="file-meta-row">
+                    <span class="file-size" id="file-size"></span>
+                    <span class="file-meta" id="file-meta"></span>
+                </div>
+            </div>
+
+            <!-- Slides preview -->
+            <div class="slides-preview" id="slides-preview">
+                <div class="slides-header">
+                    <span class="section-label">Slides</span>
+                    <div class="slides-actions">
+                        <button class="btn-tiny" id="btn-select-all" title="Select all">All</button>
+                        <button class="btn-tiny" id="btn-select-none" title="Deselect all">None</button>
+                    </div>
+                </div>
+                <div class="slides-list" id="slides-list"></div>
+            </div>
+
+            <!-- Options -->
+            <div class="options" id="options">
+                <div class="section-label">Options</div>
+                <div class="option-row">
+                    <label for="opt-layout">Layout</label>
+                    <select id="opt-layout">
+                        <option value="horizontal">Horizontal</option>
+                        <option value="vertical">Vertical</option>
+                        <option value="grid">Grid (3 col)</option>
+                    </select>
+                </div>
+                <div class="option-row">
+                    <label for="opt-spacing">Spacing</label>
+                    <input type="number" id="opt-spacing" value="100" min="0" max="500" step="10" /> px
+                </div>
+                <div class="option-row">
+                    <label for="opt-scale">Scale</label>
+                    <input type="range" id="opt-scale" min="0.25" max="3" step="0.05" value="1" />
+                    <span class="val" id="val-scale">100%</span>
+                </div>
+                <div class="option-row">
+                    <label>
+                        <input type="checkbox" id="opt-frames" checked />
+                        Add backgrounds
+                    </label>
+                </div>
+            </div>
+
+            <!-- Import / Cancel buttons -->
+            <button class="btn btn-primary" id="btn-import" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="16 16 12 12 8 16"/>
+                    <line x1="12" y1="12" x2="12" y2="21"/>
+                    <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/>
+                </svg>
+                Import to Penpot
+            </button>
+            <button class="btn btn-cancel" id="btn-cancel" style="display:none">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+                Cancel Import
+            </button>
         </div>
-        <div class="dropzone-hint">.pptx · .pdf</div>
-      </div>
 
-      <input type="file" id="file-input" accept=".pptx,.pdf" style="display:none" />
-
-      <!-- File Info (shown after file loaded) -->
-      <div id="file-info" class="file-info">
-        <div class="file-info-row">
-          <span id="file-name" class="file-name"></span>
-          <button id="btn-clear" class="btn-clear" title="Remove file">✕</button>
+        <!-- EXPORT Panel -->
+        <div class="tab-panel" id="panel-export">
+            <div class="export-info">
+                <svg class="export-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                    <line x1="12" y1="11" x2="12" y2="17"/>
+                    <polyline points="9 14 12 11 15 14"/>
+                </svg>
+                <h3>Export to PPTX</h3>
+                <p class="export-desc">Select one or more boards on the canvas, then click Export. Each board becomes a slide.</p>
+                <div class="export-hints">
+                    <div class="hint-item">
+                        <span class="hint-bullet">1</span>
+                        Select boards on canvas
+                    </div>
+                    <div class="hint-item">
+                        <span class="hint-bullet">2</span>
+                        Click Export below
+                    </div>
+                    <div class="hint-item">
+                        <span class="hint-bullet">3</span>
+                        Download .pptx file
+                    </div>
+                </div>
+            </div>
+            <button class="btn btn-primary btn-export" id="btn-export">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                Export to PPTX
+            </button>
         </div>
-        <div class="file-info-row">
-          <span id="file-size" class="file-size"></span>
-          <span id="file-meta" class="file-meta"></span>
+
+        <!-- Shared: Status & Progress -->
+        <div class="status" id="status"></div>
+        <div class="progress" id="progress">
+            <div class="progress-bar">
+                <div class="progress-fill" id="progress-fill"></div>
+            </div>
+            <span class="progress-text" id="progress-text"></span>
         </div>
-      </div>
 
-      <!-- Slides preview -->
-      <div id="slides-preview" class="slides-preview">
-        <div id="slides-list"></div>
-      </div>
-    </section>
+        <!-- Footer -->
+        <footer class="plugin-footer">
+            Penpot IO v0.3.0
+        </footer>
+    </div>
 
-    <!-- Import Options -->
-    <section id="options" class="section options">
-      <label class="section-label">Options</label>
-
-      <div class="field-row">
-        <div class="field">
-          <label class="field-label">Layout</label>
-          <select id="opt-layout" class="field-select">
-            <option value="horizontal">Horizontal</option>
-            <option value="vertical">Vertical</option>
-            <option value="grid">Grid (3 col)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label class="field-label">Spacing (px)</label>
-          <input id="opt-spacing" class="field-input" type="number" value="100" min="0" max="1000" />
-        </div>
-      </div>
-
-      <div class="field">
-        <label class="field-label">Scale <span id="val-scale" class="file-size">100%</span></label>
-        <input id="opt-scale" type="range" min="0.25" max="3" value="1" step="0.05"
-          style="width:100%;accent-color:var(--accent)" />
-      </div>
-
-      <label class="toggle">
-        <input type="checkbox" id="opt-frames" checked />
-        <span>Create slide backgrounds</span>
-      </label>
-    </section>
-
-    <!-- Import Button & Status -->
-    <section class="section">
-      <button id="btn-import" class="btn-import" disabled>Import to Canvas</button>
-
-      <div id="progress" class="progress">
-        <div class="progress-bar">
-          <div id="progress-fill" class="progress-fill"></div>
-        </div>
-        <span id="progress-text" class="progress-text"></span>
-      </div>
-
-      <!-- Password input (shown for encrypted files) -->
-      <div id="password-section" class="password-section">
-        <label class="field-label">🔒 File is password-protected</label>
-        <div class="password-row">
-          <input id="password-input" type="password" class="field-input" placeholder="Enter password…" />
-          <button id="btn-unlock" class="btn-unlock">Unlock</button>
-        </div>
-      </div>
-
-      <div id="status" class="status"></div>
-    </section>
-
-    <div class="footer">Penpot IO v0.2.0 — Import & Export for Penpot</div>
-
-  </div>
-  <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="./src/main.ts"></script>
 </body>
-
 </html>

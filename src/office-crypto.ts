@@ -2,10 +2,8 @@
  * office-crypto.ts — Decrypt password-protected Office files (PPTX, DOCX, XLSX).
  *
  * Implements ECMA-376 Standard & Agile Encryption decryption using Web Crypto API.
- * Parses OLE2/CFB container → reads EncryptionInfo → decrypts EncryptedPackage → returns ZIP buffer.
+ * Custom OLE2/CFB reader (no external dependencies) → reads EncryptionInfo → decrypts → returns ZIP.
  */
-
-import * as CFB from "cfb";
 
 // ─── Helpers ──────────────────────────────────────────────
 
@@ -31,7 +29,7 @@ function concatBuffers(...buffers: Uint8Array[]): Uint8Array {
 }
 
 function readUint32LE(buf: Uint8Array, offset: number): number {
-    return buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24);
+    return (buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24)) >>> 0;
 }
 
 function uint32LEBytes(val: number): Uint8Array {
@@ -79,23 +77,17 @@ async function aesDecryptCBC(key: Uint8Array, iv: Uint8Array, data: Uint8Array):
         );
         return new Uint8Array(decrypted);
     } catch {
-        // If PKCS#7 padding fails, try with zero-padded
-        // WebCrypto enforces PKCS#7, but Office uses zero-padding in some cases
-        // Workaround: decrypt block by block manually via encrypt
         return aesDecryptCBCNoPad(key, iv, data);
     }
 }
 
 async function aesDecryptCBCNoPad(key: Uint8Array, iv: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
-    // Manual CBC decryption without padding validation
     const cryptoKey = await crypto.subtle.importKey(
         "raw", key, { name: "AES-CBC" }, false, ["decrypt"],
     );
-    // Add PKCS#7 padding to the end to satisfy WebCrypto
     const blockSize = 16;
     const padded = new Uint8Array(data.length + blockSize);
     padded.set(data);
-    // Fill last block with valid PKCS#7 padding
     for (let i = data.length; i < padded.length; i++) {
         padded[i] = blockSize;
     }
@@ -121,12 +113,10 @@ interface StandardEncInfo {
 }
 
 function parseStandardEncInfo(data: Uint8Array): StandardEncInfo {
-    // Skip vMajor(2) + vMinor(2) + flags(4) = 8 bytes at start
     let offset = 8;
     const headerSize = readUint32LE(data, offset);
     offset += 4;
 
-    // Skip flags(4), sizeExtra(4), algID(4), algIDHash(4)
     offset += 4; // flags
     offset += 4; // sizeExtra
     const algID = readUint32LE(data, offset);
@@ -136,14 +126,13 @@ function parseStandardEncInfo(data: Uint8Array): StandardEncInfo {
     const keyBits = readUint32LE(data, offset);
     offset += 4;
 
-    // Jump past header to verifier
     offset = 8 + 4 + headerSize;
 
     const saltSize = readUint32LE(data, offset);
     offset += 4;
 
     const saltValue = data.slice(offset, offset + saltSize);
-    offset += 16; // salt is always 16
+    offset += 16;
 
     const encryptedVerifier = data.slice(offset, offset + 16);
     offset += 16;
@@ -167,19 +156,14 @@ async function deriveStandardKey(password: string, info: StandardEncInfo): Promi
     const hashFn = getHashFn(info.hashAlgorithm);
     const passwordBuf = utf16leEncode(password);
 
-    // H0 = SHA-1(salt + password)
     let h = await hashFn(concatBuffers(info.saltValue, passwordBuf));
 
-    // Iterate 50000 times: Hi = SHA-1(i || H(i-1))
     for (let i = 0; i < 50000; i++) {
         h = await hashFn(concatBuffers(uint32LEBytes(i), h));
     }
 
-    // HFinal = SHA-1(Hn || blockKey)
     const blockKey = new Uint8Array([0x14, 0x6E, 0x0B, 0xE7, 0xAB, 0xAC, 0xD0, 0xD6]);
     const hFinal = await hashFn(concatBuffers(h, blockKey));
-
-    // Derive key
     const cbRequiredKeyLength = info.keyBits / 8;
     const cbHash = getHashSize(info.hashAlgorithm);
 
@@ -188,35 +172,38 @@ async function deriveStandardKey(password: string, info: StandardEncInfo): Promi
         derivedBuf[i] = i < cbHash ? (hFinal[i] ^ 0x36) : 0x36;
     }
     const x1 = await hashFn(derivedBuf);
-
     const derivedBuf2 = new Uint8Array(64);
     for (let i = 0; i < derivedBuf2.length; i++) {
         derivedBuf2[i] = i < cbHash ? (hFinal[i] ^ 0x5C) : 0x5C;
     }
     const x2 = await hashFn(derivedBuf2);
-
-    const x3 = concatBuffers(x1, x2);
-    return x3.slice(0, cbRequiredKeyLength);
+    return concatBuffers(x1, x2).slice(0, cbRequiredKeyLength);
 }
 
 async function decryptStandard(password: string, info: StandardEncInfo, encPackage: Uint8Array): Promise<Uint8Array> {
+    console.log(`[Penpot IO] Standard: keyBits=${info.keyBits}, hash=${info.hashAlgorithm}, salt=${info.saltValue.length}B`);
     const key = await deriveStandardKey(password, info);
-    const iv = new Uint8Array(16); // Zero IV for Standard Encryption
+    const iv = new Uint8Array(16);
 
-    // Verify password
     const verifier = await aesDecryptCBC(key, iv, info.encryptedVerifier);
     const verifierHash = await aesDecryptCBC(key, iv, info.encryptedVerifierHash);
     const testHash = await sha1(verifier);
 
+    const toHex = (a: Uint8Array, n: number) => Array.from(a.slice(0, n)).map(b => b.toString(16).padStart(2, '0')).join(' ');
+    console.log(`[Penpot IO] Std verify: computed=${toHex(testHash, 8)}..., expected=${toHex(verifierHash, 8)}...`);
+
     if (!testHash.every((b, i) => b === verifierHash[i])) {
         throw new Error("Wrong password");
     }
+    console.log(`[Penpot IO] Standard password verified OK!`);
 
-    // Decrypt the package
     const decrypted = await aesDecryptCBC(key, iv, encPackage);
-
-    // First 8 bytes = original size (LE uint64, we use low 32)
     const origSize = readUint32LE(decrypted, 0);
+
+    if (origSize === 0 || origSize > decrypted.length) {
+        throw new Error("Decryption produced invalid data — wrong password?");
+    }
+
     return decrypted.slice(8, 8 + origSize);
 }
 
@@ -241,22 +228,35 @@ interface AgileEncInfo {
 }
 
 function parseAgileEncInfo(data: Uint8Array): AgileEncInfo {
-    // Skip 8-byte header (vMajor + vMinor + flags)
-    const xmlStr = new TextDecoder("utf-8").decode(data.slice(8));
+    // Strip trailing nulls and BOM that might come from OLE2
+    let xmlStr = new TextDecoder("utf-8").decode(data.slice(8));
+    xmlStr = xmlStr.replace(/\0+$/g, '').replace(/^\uFEFF/, '').trim();
+
+    console.log(`[Penpot IO] EncryptionInfo XML (first 200 chars): ${xmlStr.substring(0, 200)}`);
+
     const parser = new DOMParser();
     const doc = parser.parseFromString(xmlStr, "application/xml");
 
+    // Check for parse errors
+    const parseErr = doc.querySelector("parsererror");
+    if (parseErr) {
+        console.error("[Penpot IO] XML parse error:", parseErr.textContent);
+        throw new Error("Failed to parse EncryptionInfo XML");
+    }
+
     const keyData = doc.querySelector("keyData")!;
-    const pwNode = doc.querySelector("passwordKeyEncryptor")
-        || doc.querySelector('[uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"] encryptedKey')
-        || doc.querySelector("encryptedKey");
+    // Try multiple selector strategies for password key encryptor
+    let pwNode = doc.querySelector("p\\:encryptedKey")
+        || doc.querySelector("encryptedKey")
+        || doc.querySelector("passwordKeyEncryptor")
+        || doc.querySelector('[uri*="password"] encryptedKey');
 
     if (!pwNode) throw new Error("Cannot find password encryptor in Agile EncryptionInfo");
 
     const b64decode = (s: string | null) => s ? Uint8Array.from(atob(s), c => c.charCodeAt(0)) : new Uint8Array(0);
 
-    return {
-        type: "agile",
+    const result = {
+        type: "agile" as const,
         keyBits: parseInt(pwNode.getAttribute("keyBits") || "256"),
         hashAlgorithm: pwNode.getAttribute("hashAlgorithm") || "SHA512",
         saltValue: b64decode(pwNode.getAttribute("saltValue")),
@@ -272,6 +272,11 @@ function parseAgileEncInfo(data: Uint8Array): AgileEncInfo {
         encryptedVerifierHashValue: b64decode(pwNode.getAttribute("encryptedVerifierHashValue")),
         encryptedKeyValue: b64decode(pwNode.getAttribute("encryptedKeyValue")),
     };
+
+    console.log(`[Penpot IO] Agile params: keyBits=${result.keyBits}, hash=${result.hashAlgorithm}, spinCount=${result.spinCount}, blockSize=${result.blockSize}, salt=${result.saltValue.length}B, verifierInput=${result.encryptedVerifierHashInput.length}B, verifierHash=${result.encryptedVerifierHashValue.length}B, keyValue=${result.encryptedKeyValue.length}B`);
+    console.log(`[Penpot IO] keyData: keyBits=${result.keyData.keyBits}, hash=${result.keyData.hashAlgorithm}, blockSize=${result.keyData.blockSize}, salt=${result.keyData.saltValue.length}B`);
+
+    return result;
 }
 
 async function agileGenerateKey(
@@ -282,27 +287,19 @@ async function agileGenerateKey(
     const hashFn = getHashFn(info.hashAlgorithm);
     const passwordBuf = utf16leEncode(password);
 
-    // H0 = Hash(salt + password)
     let h = await hashFn(concatBuffers(info.saltValue, passwordBuf));
-
-    // Iterate spinCount times: Hi = Hash(i || H(i-1))
     for (let i = 0; i < info.spinCount; i++) {
         h = await hashFn(concatBuffers(uint32LEBytes(i), h));
     }
 
-    // HFinal = Hash(Hn || blockKey)
     const hDerived = await hashFn(concatBuffers(h, blockKeyBytes));
-
-    // cbRequiredKeyLength = keyBits/8, cbHash = hashSize
     const cbRequiredKeyLength = info.keyBits / 8;
     const cbHash = getHashSize(info.hashAlgorithm);
 
-    // If hash output >= required key length, just truncate
     if (cbHash >= cbRequiredKeyLength) {
         return hDerived.slice(0, cbRequiredKeyLength);
     }
 
-    // Otherwise, pad with 0x36 derivation
     const derivedBuf = new Uint8Array(64);
     for (let i = 0; i < derivedBuf.length; i++) {
         derivedBuf[i] = i < cbHash ? (hDerived[i] ^ 0x36) : 0x36;
@@ -319,7 +316,6 @@ async function agileGenerateKey(
 async function decryptAgile(password: string, info: AgileEncInfo, encPackage: Uint8Array): Promise<Uint8Array> {
     const hashFn = getHashFn(info.hashAlgorithm);
 
-    // Derive verification keys
     const verifierInputKey = await agileGenerateKey(
         password, info,
         new Uint8Array([0xFE, 0xA7, 0xD2, 0x76, 0x3B, 0x4B, 0x9E, 0x79]),
@@ -333,7 +329,6 @@ async function decryptAgile(password: string, info: AgileEncInfo, encPackage: Ui
         new Uint8Array([0x14, 0x6E, 0x0B, 0xE7, 0xAB, 0xAC, 0xD0, 0xD6]),
     );
 
-    // Decrypt verifier
     const iv = info.saltValue.slice(0, info.blockSize);
     const verifierInput = await aesDecryptCBC(verifierInputKey, iv, info.encryptedVerifierHashInput);
     const verifierHash = await aesDecryptCBC(verifierHashKey, iv, info.encryptedVerifierHashValue);
@@ -341,37 +336,227 @@ async function decryptAgile(password: string, info: AgileEncInfo, encPackage: Ui
     const computedHash = await hashFn(verifierInput);
     const hashSize = getHashSize(info.hashAlgorithm);
 
+    // Diagnostic: show first bytes for debugging
+    const toHex = (arr: Uint8Array, n: number) => Array.from(arr.slice(0, n)).map(b => b.toString(16).padStart(2, '0')).join(' ');
+    console.log(`[Penpot IO] Verify: computed=${toHex(computedHash, 8)}..., expected=${toHex(verifierHash, 8)}..., hashSize=${hashSize}`);
+
     if (!computedHash.slice(0, hashSize).every((b, i) => b === verifierHash[i])) {
         throw new Error("Wrong password");
     }
+    console.log(`[Penpot IO] Password verified OK!`);
 
-    // Decrypt the secret key
     const secretKey = await aesDecryptCBC(encKeyKey, iv, info.encryptedKeyValue);
     const decKey = secretKey.slice(0, info.keyData.keyBits / 8);
 
-    // Decrypt EncryptedPackage in segments of 4096 bytes
     const segmentSize = 4096;
     const dataHashFn = getHashFn(info.keyData.hashAlgorithm);
     const totalSize = readUint32LE(encPackage, 0);
     const encData = encPackage.slice(8);
 
-    const segments: Uint8Array[] = [];
-    for (let segIdx = 0; segIdx * segmentSize < encData.length; segIdx++) {
+    if (totalSize === 0 || totalSize > encData.length * 2) {
+        throw new Error("Decryption produced invalid data — wrong password?");
+    }
+
+    const output = new Uint8Array(totalSize);
+    let outputOffset = 0;
+
+    const numSegments = Math.ceil(encData.length / segmentSize);
+    for (let segIdx = 0; segIdx < numSegments; segIdx++) {
         const start = segIdx * segmentSize;
         const end = Math.min(start + segmentSize, encData.length);
         const segment = encData.slice(start, end);
 
-        // Derive segment IV
         const segIvBuf = concatBuffers(info.keyData.saltValue, uint32LEBytes(segIdx));
         const segIvHash = await dataHashFn(segIvBuf);
         const segIv = segIvHash.slice(0, info.keyData.blockSize);
 
         const decSegment = await aesDecryptCBC(decKey, segIv, segment);
-        segments.push(decSegment);
+
+        const bytesToCopy = Math.min(decSegment.length, totalSize - outputOffset);
+        if (bytesToCopy > 0) {
+            output.set(decSegment.subarray(0, bytesToCopy), outputOffset);
+            outputOffset += bytesToCopy;
+        }
+        if (outputOffset >= totalSize) break;
     }
 
-    const decrypted = concatBuffers(...segments);
-    return decrypted.slice(0, totalSize);
+    return output;
+}
+
+// ─── Minimal OLE2/CFB Reader (no dependencies, large file safe) ─
+
+const ENDOFCHAIN = 0xFFFFFFFE;
+const FREESECT   = 0xFFFFFFFF;
+
+function readOLE2Streams(buf: ArrayBuffer, streamNames: string[]): Map<string, Uint8Array> {
+    const view = new DataView(buf);
+    const raw = new Uint8Array(buf);
+
+    // Header
+    const sectorSizePow = view.getUint16(30, true);
+    const sectorSize = 1 << sectorSizePow;
+    const miniSectorSizePow = view.getUint16(32, true);
+    const miniSectorSize = 1 << miniSectorSizePow;
+    const miniStreamCutoff = view.getUint32(56, true);
+    const firstDirSecID = view.getUint32(48, true);
+    const firstMiniFATSecID = view.getUint32(60, true);
+    const firstDIFATSecID = view.getUint32(68, true) >>> 0;
+
+    // Header DIFAT (109 entries at offset 76)
+    const difat: number[] = [];
+    for (let i = 0; i < 109; i++) {
+        const sid = view.getUint32(76 + i * 4, true) >>> 0;
+        if (sid !== FREESECT && sid !== ENDOFCHAIN) {
+            difat.push(sid);
+        }
+    }
+
+    // Extended DIFAT chain
+    let difatSec = firstDIFATSecID;
+    while (difatSec !== ENDOFCHAIN && difatSec !== FREESECT) {
+        const off = (difatSec + 1) * sectorSize;
+        const entriesPerSector = (sectorSize / 4) - 1;
+        for (let i = 0; i < entriesPerSector; i++) {
+            const sid = view.getUint32(off + i * 4, true) >>> 0;
+            if (sid !== FREESECT && sid !== ENDOFCHAIN) {
+                difat.push(sid);
+            }
+        }
+        difatSec = view.getUint32(off + entriesPerSector * 4, true) >>> 0;
+    }
+
+    console.log(`[OLE2] sectorSize=${sectorSize}, difat=${difat.length}, dirSec=${firstDirSecID}`);
+
+    // Build FAT as Uint32Array
+    const sectorsPerFAT = sectorSize / 4;
+    const fat = new Uint32Array(difat.length * sectorsPerFAT);
+    for (let i = 0; i < difat.length; i++) {
+        const fatSecOffset = (difat[i] + 1) * sectorSize;
+        for (let j = 0; j < sectorsPerFAT; j++) {
+            const pos = fatSecOffset + j * 4;
+            fat[i * sectorsPerFAT + j] = pos + 4 <= buf.byteLength
+                ? view.getUint32(pos, true) >>> 0
+                : FREESECT;
+        }
+    }
+
+    function getChain(startSec: number): number[] {
+        const chain: number[] = [];
+        let sec = startSec;
+        const maxIter = fat.length + 1;
+        let iter = 0;
+        while (sec !== ENDOFCHAIN && sec !== FREESECT && iter++ < maxIter) {
+            chain.push(sec);
+            sec = sec < fat.length ? fat[sec] : ENDOFCHAIN;
+        }
+        return chain;
+    }
+
+    function readChainData(chain: number[], totalSize: number): Uint8Array {
+        const out = new Uint8Array(totalSize);
+        let written = 0;
+        for (const sec of chain) {
+            const off = (sec + 1) * sectorSize;
+            const bytesToCopy = Math.min(sectorSize, totalSize - written);
+            if (bytesToCopy <= 0) break;
+            if (off + bytesToCopy <= raw.length) {
+                out.set(raw.subarray(off, off + bytesToCopy), written);
+            }
+            written += bytesToCopy;
+        }
+        return out;
+    }
+
+    // Read Directory entries
+    const dirChain = getChain(firstDirSecID);
+    interface DirEntry { name: string; type: number; startSec: number; size: number; }
+    const entries: DirEntry[] = [];
+    const dirEntrySize = 128;
+    const entriesPerSector = sectorSize / dirEntrySize;
+
+    for (const sec of dirChain) {
+        const secOff = (sec + 1) * sectorSize;
+        for (let i = 0; i < entriesPerSector; i++) {
+            const entryOff = secOff + i * dirEntrySize;
+            if (entryOff + dirEntrySize > buf.byteLength) break;
+            const nameLen = view.getUint16(entryOff + 64, true);
+            if (nameLen === 0) continue;
+
+            let name = "";
+            const charCount = Math.min((nameLen - 2) / 2, 31);
+            for (let c = 0; c < charCount; c++) {
+                name += String.fromCharCode(view.getUint16(entryOff + c * 2, true));
+            }
+
+            const type = raw[entryOff + 66];
+            const startSec = view.getUint32(entryOff + 116, true) >>> 0;
+            const sizeLo = view.getUint32(entryOff + 120, true) >>> 0;
+            const sizeHi = view.getUint32(entryOff + 124, true) >>> 0;
+            const size = sizeHi > 0 ? sizeLo + sizeHi * 0x100000000 : sizeLo;
+
+            entries.push({ name, type, startSec, size });
+        }
+    }
+
+    console.log(`[OLE2] ${entries.length} entries:`, entries.map(e => `${e.name}(${(e.size/1024/1024).toFixed(1)}MB)`).join(", "));
+
+    // Mini FAT + Mini Stream (lazy)
+    const rootEntry = entries[0];
+    let miniFAT: Uint32Array | null = null;
+    let miniStreamData: Uint8Array | null = null;
+
+    function ensureMiniStream() {
+        if (miniFAT) return;
+        const mfChain = getChain(firstMiniFATSecID);
+        miniFAT = new Uint32Array(mfChain.length * sectorsPerFAT);
+        for (let i = 0; i < mfChain.length; i++) {
+            const off = (mfChain[i] + 1) * sectorSize;
+            for (let j = 0; j < sectorsPerFAT; j++) {
+                const pos = off + j * 4;
+                miniFAT[i * sectorsPerFAT + j] = pos + 4 <= buf.byteLength
+                    ? view.getUint32(pos, true) >>> 0
+                    : FREESECT;
+            }
+        }
+        if (rootEntry && rootEntry.startSec !== ENDOFCHAIN) {
+            miniStreamData = readChainData(getChain(rootEntry.startSec), rootEntry.size);
+        }
+    }
+
+    function readMiniStream(startSec: number, totalSize: number): Uint8Array {
+        ensureMiniStream();
+        if (!miniFAT || !miniStreamData) throw new Error("Mini stream not available");
+        const out = new Uint8Array(totalSize);
+        let written = 0;
+        let sec = startSec;
+        let iter = 0;
+        while (sec !== ENDOFCHAIN && sec !== FREESECT && written < totalSize && iter++ < miniFAT.length + 1) {
+            const off = sec * miniSectorSize;
+            const n = Math.min(miniSectorSize, totalSize - written);
+            out.set(miniStreamData.subarray(off, off + n), written);
+            written += n;
+            sec = sec < miniFAT.length ? miniFAT[sec] : ENDOFCHAIN;
+        }
+        return out;
+    }
+
+    // Extract requested streams
+    const result = new Map<string, Uint8Array>();
+    const namesLow = streamNames.map(n => n.toLowerCase());
+
+    for (const entry of entries) {
+        const idx = namesLow.indexOf(entry.name.toLowerCase());
+        if (idx === -1) continue;
+
+        console.log(`[OLE2] Reading "${entry.name}": ${(entry.size/1024/1024).toFixed(1)}MB`);
+
+        const data = entry.size < miniStreamCutoff && rootEntry
+            ? readMiniStream(entry.startSec, entry.size)
+            : readChainData(getChain(entry.startSec), entry.size);
+        result.set(streamNames[idx], data);
+    }
+
+    return result;
 }
 
 // ─── Public API ──────────────────────────────────────────
@@ -387,34 +572,32 @@ export function isOLE2(header: Uint8Array): boolean {
 
 /** Decrypt a password-protected Office file → returns the decrypted ZIP buffer */
 export async function decryptOffice(buffer: ArrayBuffer, password: string): Promise<Uint8Array> {
-    const cfb = CFB.read(new Uint8Array(buffer), { type: "array" });
+    console.log(`[Penpot IO] decryptOffice: input size = ${(buffer.byteLength / 1024 / 1024).toFixed(1)} MB`);
 
-    // Find EncryptionInfo and EncryptedPackage streams
-    const encInfoEntry = CFB.find(cfb, "/EncryptionInfo") || CFB.find(cfb, "EncryptionInfo");
-    const encPkgEntry = CFB.find(cfb, "/EncryptedPackage") || CFB.find(cfb, "EncryptedPackage");
+    const streams = readOLE2Streams(buffer, ["EncryptionInfo", "EncryptedPackage"]);
 
-    if (!encInfoEntry || !encPkgEntry) {
+    const encInfoData = streams.get("EncryptionInfo");
+    const encPkgData = streams.get("EncryptedPackage");
+
+    if (!encInfoData || !encPkgData) {
         throw new Error("Not a valid encrypted Office file");
     }
 
-    const encInfoData = new Uint8Array(encInfoEntry.content as ArrayBuffer);
-    const encPkgData = new Uint8Array(encPkgEntry.content as ArrayBuffer);
+    console.log(`[Penpot IO] EncryptionInfo: ${encInfoData.length}B, EncryptedPackage: ${(encPkgData.length / 1024 / 1024).toFixed(1)}MB`);
 
-    // Determine encryption type from version
+    // Hex dump first 16 bytes of EncryptionInfo for verification
+    const hexDump = Array.from(encInfoData.slice(0, 16)).map(b => b.toString(16).padStart(2, '0')).join(' ');
+    console.log(`[Penpot IO] EncryptionInfo[0:16]: ${hexDump}`);
+
     const vMajor = encInfoData[0] | (encInfoData[1] << 8);
     const vMinor = encInfoData[2] | (encInfoData[3] << 8);
+    console.log(`[Penpot IO] Encryption: v${vMajor}.${vMinor}`);
 
     if (vMajor === 4 && vMinor === 4) {
-        // Agile Encryption
-        const info = parseAgileEncInfo(encInfoData);
-        return decryptAgile(password, info, encPkgData);
+        return decryptAgile(password, parseAgileEncInfo(encInfoData), encPkgData);
     } else if (vMajor === 4 && vMinor === 3) {
-        // Extensible — treat as Agile
-        const info = parseAgileEncInfo(encInfoData);
-        return decryptAgile(password, info, encPkgData);
+        return decryptAgile(password, parseAgileEncInfo(encInfoData), encPkgData);
     } else {
-        // Standard Encryption (vMajor 2, 3, 4 with vMinor 2)
-        const info = parseStandardEncInfo(encInfoData);
-        return decryptStandard(password, info, encPkgData);
+        return decryptStandard(password, parseStandardEncInfo(encInfoData), encPkgData);
     }
 }

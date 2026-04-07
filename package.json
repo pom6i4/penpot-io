@@ -1,6 +1,6 @@
 {
     "name": "penpot-io",
-    "version": "0.2.0",
+    "version": "0.3.1",
     "description": "Import & Export plugin for Penpot — PPTX, PDF, SVG and more",
     "type": "module",
     "scripts": {
@@ -16,7 +16,8 @@
         "@penpot/plugin-types": "^1.4.1",
         "cfb": "^1.2.2",
         "jszip": "^3.10.1",
-        "pdfjs-dist": "^5.6.205"
+        "pdfjs-dist": "^5.6.205",
+        "pptxgenjs": "^4.0.1"
     },
     "devDependencies": {
         "typescript": "^5.8.3",

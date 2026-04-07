@@ -2,6 +2,48 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.1] - 2026-04-07
+
+### Fixed
+- **noFill detection** — shapes with `<a:noFill/>` are now correctly skipped instead of rendering as white artifacts
+- **grpFill inheritance** — freeform shapes using `<a:grpFill/>` now inherit fill color from parent group (fixes Russia map rendering)
+- **parseFill scoping** — fill detection now checks only direct children of `spPr`, preventing false matches from nested `ln` elements
+- **Color modifiers** — full support for OOXML color transforms: `lumMod`, `lumOff`, `tint`, `shade`, `satMod` (fixes incorrect stroke/fill colors)
+
+### Added
+- **WDP/TIFF image support** — `.wdp` (JPEG XR) and `.tiff` images now loaded as best-effort (478 media files in test PPTX)
+- **Text body padding** — `bodyPr` margins (`lIns/tIns/rIns/bIns`) now applied to text positioning
+- **Stroke-only custom geometry** — shapes with noFill but visible stroke now rendered correctly
+- **Skipped format summary** — aggregated log message for unsupported media formats (EMF, GLB) instead of per-file spam
+- **HSL/RGB color utilities** — `hexToRgb`, `rgbToHex`, `rgbToHsl`, `hslToRgb` for accurate color manipulation
+
+## [0.3.0] - 2026-04-07
+
+### Added
+- **PPTX Export** — export Penpot boards to PowerPoint (.pptx) via PptxGenJS
+  - Rectangles, ellipses, text, images, lines, groups
+  - Shadows, fills, strokes, rounded corners
+  - Automatic slide sizing from board dimensions
+- **Improved PPTX parser** — significantly enhanced import fidelity:
+  - Gradient fills (linear and radial with multi-stop support)
+  - Shadow effects (outer shadows with blur, offset, direction)
+  - Ellipse/oval shapes (parsed as native Penpot ellipses)
+  - Group shapes (grpSp) with child element flattening
+  - Font family extraction from text runs
+  - Italic text detection
+  - Stroke parsing (color, width) for outlined shapes
+  - Rounded rectangle corner radius
+  - Shape opacity/transparency
+  - Background gradient support
+- **Tab-based UI** — Import and Export on separate tabs
+- **Export workflow** — select boards → click Export → download .pptx
+- Dependency: `pptxgenjs` for PPTX generation
+
+### Changed
+- UI refactored with tab navigation (Import / Export)
+- Version bumped to 0.3.0
+
+
 ## [0.2.0] - 2026-04-07
 
 ### Added

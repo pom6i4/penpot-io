@@ -3,167 +3,275 @@
  *
  * Runs inside Penpot's SES sandbox. Receives parsed slide data from the UI,
  * calls Penpot API to create native shapes on the canvas.
+ * Also handles export: reads selected boards and sends data back to UI.
  */
 
-import type { PluginMessage, SlideData, SlideElement } from "./types";
+import type { PluginMessage, SlideData, SlideElement, GradientFill } from "./types";
 
 // Open the plugin UI panel
 const pluginBase = "/plugins/io/";
 penpot.ui.open("Penpot IO", `${pluginBase}index.html?theme=${penpot.theme}`, {
     width: 380,
-    height: 600,
+    height: 640,
 });
 
-// Sync theme when Penpot switches light/dark
+// Sync theme
 penpot.on("themechange", (newTheme: string) => {
     penpot.ui.sendMessage({ kind: "themechange", theme: newTheme });
 });
 
 // ─── Listen for messages from the UI ──────────────────────
 
+let importOrigin: { x: number; y: number } | null = null;
+
 penpot.ui.onMessage<PluginMessage>((message) => {
-    if (message.kind === "import") {
+    if (message.kind === "startImport") {
+        // Capture viewport center ONCE before any slides
+        const { slideWidth, slideHeight, scale } = message as any;
+        const s = scale || 1;
+        try {
+            const vc = penpot.viewport.center;
+            importOrigin = {
+                x: vc.x - (slideWidth || 960) * s / 2,
+                y: vc.y - (slideHeight || 540) * s / 2,
+            };
+        } catch (_) {
+            importOrigin = { x: 0, y: 0 };
+        }
+        penpot.ui.sendMessage({ kind: "importReady" });
+    }
+
+    if (message.kind === "importSlide") {
+        // Import a SINGLE slide — called repeatedly by UI one-at-a-time
+        const { slide, slideNum, totalSlides, options, offsetIndex } = message as any;
         let undoBlockId: symbol | undefined;
-        try {
-            undoBlockId = penpot.history.undoBlockBegin();
-        } catch (_) { }
+        try { undoBlockId = penpot.history.undoBlockBegin(); } catch (_) { }
 
-        try {
-            const { slides, options } = message;
-            const totalElements = importSlides(slides, options);
+        (async () => {
+            try {
+                // Diagnostic: check if image dataUrls survived the message relay
+                const imgEls = (slide.elements || []).filter((e: any) => e.type === "image");
+                const withData = imgEls.filter((e: any) => e.dataUrl && e.dataUrl.length > 0);
+                console.log(`[penpot-io] Received slide ${slideNum}: ${slide.elements?.length || 0} elements, ${imgEls.length} images, ${withData.length} with dataUrl`);
+                if (imgEls.length > 0 && withData.length === 0) {
+                    console.error("[penpot-io] BUG: Images have no dataUrl! PostMessage relay may strip large strings.");
+                }
+                
+                const elementCount = await importSingleSlide(slide, offsetIndex ?? slideNum - 1, options);
+                penpot.ui.sendMessage({
+                    kind: "slideImported",
+                    slideNum,
+                    totalSlides,
+                    elementCount,
+                    success: true,
+                });
+            } catch (error) {
+                const msg = error instanceof Error ? error.message : String(error);
+                console.error(`[penpot-io] Slide ${slideNum} import error:`, msg);
+                penpot.ui.sendMessage({
+                    kind: "slideImported",
+                    slideNum,
+                    totalSlides,
+                    elementCount: 0,
+                    success: false,
+                    error: msg,
+                });
+            } finally {
+                if (undoBlockId) {
+                    try { penpot.history.undoBlockFinish(undoBlockId); } catch (_) { }
+                }
+            }
+        })();
+    }
 
+    if (message.kind === "export") {
+        try {
+            const slides = exportBoards();
+            const fileName = penpot.currentFile?.name || "presentation";
             penpot.ui.sendMessage({
-                kind: "result",
-                success: true,
-                slideCount: slides.length,
-                elementCount: totalElements,
+                kind: "exportData",
+                slides,
+                fileName: `${fileName}.pptx`,
             });
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            console.error("[penpot-io] Import error:", msg);
+            console.error("[penpot-io] Export error:", msg);
             penpot.ui.sendMessage({
-                kind: "result",
-                success: false,
-                slideCount: 0,
-                elementCount: 0,
-                error: msg,
+                kind: "result", success: false,
+                slideCount: 0, elementCount: 0, error: msg,
             });
-        } finally {
-            if (undoBlockId) {
-                try { penpot.history.undoBlockFinish(undoBlockId); } catch (_) { }
-            }
         }
     }
 });
 
-/**
- * Import slides onto the Penpot canvas.
- * Returns total element count.
- */
-function importSlides(
-    slides: SlideData[],
+// ─── IMPORT ───────────────────────────────────────────────
+
+async function importSingleSlide(
+    slide: SlideData,
+    positionIndex: number,
     options: { slideSpacing: number; layout: string; createFrames: boolean; scale: number }
-): number {
+): Promise<number> {
     const page = penpot.currentPage;
     if (!page) return 0;
 
-    // Find starting position — center of viewport
-    let startX = 0;
-    let startY = 0;
-    try {
-        const vc = penpot.viewport.center;
-        startX = vc.x - (slides[0]?.width || 960) * options.scale / 2;
-        startY = vc.y - (slides[0]?.height || 540) * options.scale / 2;
-    } catch (_) { }
-
-    let totalElements = 0;
-
-    for (let i = 0; i < slides.length; i++) {
-        const slide = slides[i];
-        const s = options.scale;
-
-        // Calculate slide offset based on layout
-        let slideX = startX;
-        let slideY = startY;
-
-        if (options.layout === "horizontal") {
-            slideX += i * (slide.width * s + options.slideSpacing);
-        } else if (options.layout === "vertical") {
-            slideY += i * (slide.height * s + options.slideSpacing);
-        } else {
-            // grid — 3 columns
-            const col = i % 3;
-            const row = Math.floor(i / 3);
-            slideX += col * (slide.width * s + options.slideSpacing);
-            slideY += row * (slide.height * s + options.slideSpacing);
-        }
-
-        const slideShapes: any[] = [];
-
-        // Background frame/rect
-        if (options.createFrames) {
-            try {
-                const bg = penpot.createRectangle();
-                if (bg) {
-                    bg.name = `Slide ${i + 1} Background`;
-                    bg.x = slideX;
-                    bg.y = slideY;
-                    bg.resize(slide.width * s, slide.height * s);
-                    bg.fills = [{
-                        fillColor: slide.background || "#FFFFFF",
-                        fillOpacity: 1,
-                    }];
-                    slideShapes.push(bg);
-                    totalElements++;
-                }
-            } catch (_) { }
-        }
-
-        // Create elements
-        for (const el of slide.elements) {
-            try {
-                const shape = createElement(el, slideX, slideY, s);
-                if (shape) {
-                    slideShapes.push(shape);
-                    totalElements++;
-                }
-            } catch (err) {
-                console.warn(`[penpot-io] Element failed:`, el.name, err);
-            }
-        }
-
-        // Group all shapes into a slide group
-        if (slideShapes.length > 0) {
-            try {
-                const group = penpot.group(slideShapes);
-                if (group) {
-                    group.name = `Slide ${i + 1}`;
-                }
-            } catch (_) {
-                // Grouping may fail — shapes still exist on canvas
-            }
-        }
-    }
-
-    // Center viewport on the first slide
-    if (slides.length > 0) {
+    const s = options.scale;
+    // Use stored origin (fixed from startImport), fallback to viewport
+    let startX = 0, startY = 0;
+    if (importOrigin) {
+        startX = importOrigin.x;
+        startY = importOrigin.y;
+    } else {
         try {
-            const s = options.scale;
-            penpot.viewport.center = {
-                x: startX + slides[0].width * s / 2,
-                y: startY + slides[0].height * s / 2,
-            };
+            const vc = penpot.viewport.center;
+            startX = vc.x - (slide.width || 960) * s / 2;
+            startY = vc.y - (slide.height || 540) * s / 2;
         } catch (_) { }
     }
 
-    console.log(`[penpot-io] Imported ${slides.length} slides, ${totalElements} elements`);
+    let slideX = startX, slideY = startY;
+    if (options.layout === "horizontal") {
+        slideX += positionIndex * (slide.width * s + options.slideSpacing);
+    } else if (options.layout === "vertical") {
+        slideY += positionIndex * (slide.height * s + options.slideSpacing);
+    } else {
+        const col = positionIndex % 3;
+        const row = Math.floor(positionIndex / 3);
+        slideX += col * (slide.width * s + options.slideSpacing);
+        slideY += row * (slide.height * s + options.slideSpacing);
+    }
+
+    console.log(`[penpot-io] Slide ${positionIndex + 1}: elements=${slide.elements.length}, images=${slide.elements.filter((e: any) => e.type === "image").length}`);
+
+    // 1. Create background rectangle if slide has background
+    const slideShapes: any[] = [];
+    let totalElements = 0;
+
+    const hasBg = slide.background || slide.backgroundGradient || slide.backgroundImage;
+    if (hasBg) {
+        try {
+            if (slide.backgroundImage) {
+                // Image background — upload and create image fill rect
+                const bgRect = penpot.createRectangle();
+                if (bgRect) {
+                    bgRect.name = "Background";
+                    bgRect.x = slideX;
+                    bgRect.y = slideY;
+                    bgRect.resize(slide.width * s, slide.height * s);
+                    // Upload image and use as fill
+                    try {
+                        const imgData = await penpot.uploadMediaUrl("bg", slide.backgroundImage);
+                        if (imgData) {
+                            bgRect.fills = [{
+                                fillOpacity: 1,
+                                fillImage: imgData,
+                            } as any];
+                        }
+                    } catch (_) {
+                        bgRect.fills = [{ fillColor: "#1a1a1a", fillOpacity: 1 }];
+                    }
+                    slideShapes.push(bgRect);
+                    totalElements++;
+                }
+            } else {
+                const bgRect = penpot.createRectangle();
+                if (bgRect) {
+                    bgRect.name = "Background";
+                    bgRect.x = slideX;
+                    bgRect.y = slideY;
+                    bgRect.resize(slide.width * s, slide.height * s);
+
+                    if (slide.backgroundGradient) {
+                        const g = slide.backgroundGradient;
+                        bgRect.fills = [{
+                            fillOpacity: 1,
+                            fillColorGradient: {
+                                type: g.type === "radial" ? "radial" : "linear",
+                                startX: 0, startY: 0,
+                                endX: g.type === "radial" ? 0.5 : 1,
+                                endY: g.type === "radial" ? 0.5 : 1,
+                                width: 1,
+                                stops: g.stops.map((st: any) => ({
+                                    color: st.color,
+                                    offset: st.position / 100,
+                                    opacity: st.opacity ?? 1,
+                                })),
+                            },
+                        } as any];
+                    } else if (slide.background) {
+                        bgRect.fills = [{ fillColor: slide.background, fillOpacity: 1 }];
+                    }
+                    slideShapes.push(bgRect);
+                    totalElements++;
+                }
+            }
+        } catch (err) {
+            console.warn(`[penpot-io] Background creation failed:`, err);
+        }
+    }
+
+    // 2. Create all PPTX elements at absolute coordinates
+    for (const el of slide.elements) {
+        try {
+            const created = await createElement(el, slideX, slideY, s);
+            if (created) {
+                const shapes = Array.isArray(created) ? created : [created];
+                for (const shape of shapes) {
+                    slideShapes.push(shape);
+                    totalElements++;
+                }
+            }
+        } catch (err) {
+            console.warn(`[penpot-io] Element failed:`, el.name, err);
+        }
+    }
+
+    // 2. Group all slide elements together
+    if (slideShapes.length > 0) {
+        try {
+            const slideGroup = penpot.group(slideShapes);
+            if (slideGroup) {
+                slideGroup.name = `Slide ${positionIndex + 1}`;
+            }
+        } catch (err) {
+            console.warn(`[penpot-io] Group failed for slide ${positionIndex + 1}:`, err);
+        }
+    }
+
+    console.log(`[penpot-io] Slide ${positionIndex + 1}: ${totalElements} elements`);
     return totalElements;
 }
 
-/**
- * Create a single Penpot shape from a slide element.
- */
-function createElement(el: SlideElement, offsetX: number, offsetY: number, scale: number): any {
+// ─── Create element ───────────────────────────────────────
+
+function buildFills(el: { fill?: string; gradient?: GradientFill; opacity?: number }): any[] {
+    if (el.gradient) {
+        const g = el.gradient;
+        return [{
+            fillOpacity: el.opacity ?? 1,
+            fillColorGradient: {
+                type: g.type === "radial" ? "radial" : "linear",
+                startX: 0, startY: 0,
+                endX: g.type === "radial" ? 0.5 : 1,
+                endY: g.type === "radial" ? 0.5 : 1,
+                width: 1,
+                stops: g.stops.map((st: any) => ({
+                    color: st.color,
+                    offset: st.position / 100,
+                    opacity: st.opacity ?? 1,
+                })),
+            },
+        }];
+    }
+    if (el.fill) {
+        return [{
+            fillColor: el.fill,
+            fillOpacity: el.opacity ?? 1,
+        }];
+    }
+    return [];
+}
+
+async function createElement(el: SlideElement, offsetX: number, offsetY: number, scale: number): Promise<any> {
     const x = offsetX + el.x * scale;
     const y = offsetY + el.y * scale;
     const w = el.width * scale;
@@ -177,9 +285,13 @@ function createElement(el: SlideElement, offsetX: number, offsetY: number, scale
             rect.x = x;
             rect.y = y;
             rect.resize(Math.max(w, 1), Math.max(h, 1));
-            rect.fills = [{ fillColor: el.fill, fillOpacity: 1 }];
+
+            const fills = buildFills(el);
+            if (fills.length > 0) rect.fills = fills as any;
+
             if (el.cornerRadius) rect.borderRadius = el.cornerRadius * scale;
             if (el.rotation) rect.rotation = el.rotation;
+
             if (el.stroke && el.strokeWidth) {
                 try {
                     rect.strokes = [{
@@ -190,7 +302,39 @@ function createElement(el: SlideElement, offsetX: number, offsetY: number, scale
                     }];
                 } catch (_) { }
             }
+
+            if (el.opacity !== undefined && el.opacity < 1) {
+                try { (rect as any).opacity = el.opacity; } catch (_) { }
+            }
+
             return rect;
+        }
+
+        case "ellipse": {
+            const ellipse = penpot.createEllipse();
+            if (!ellipse) return null;
+            ellipse.name = el.name;
+            ellipse.x = x;
+            ellipse.y = y;
+            ellipse.resize(Math.max(w, 1), Math.max(h, 1));
+
+            const fills = buildFills(el);
+            if (fills.length > 0) ellipse.fills = fills as any;
+
+            if (el.rotation) ellipse.rotation = el.rotation;
+
+            if (el.stroke && el.strokeWidth) {
+                try {
+                    ellipse.strokes = [{
+                        strokeColor: el.stroke,
+                        strokeOpacity: 1,
+                        strokeWidth: el.strokeWidth * scale,
+                        strokeAlignment: "center" as any,
+                    }];
+                } catch (_) { }
+            }
+
+            return ellipse;
         }
 
         case "text": {
@@ -209,6 +353,9 @@ function createElement(el: SlideElement, offsetX: number, offsetY: number, scale
                     (range as any).fontSize = Math.round(el.fontSize * scale);
                     (range as any).fontWeight = el.fontWeight;
                     range.fills = [{ fillColor: el.color, fillOpacity: 1 }];
+                    if (el.fontFamily) {
+                        try { (range as any).fontFamily = el.fontFamily; } catch (_) { }
+                    }
                     if (el.align) {
                         try { (range as any).textAlign = el.align; } catch (_) { }
                     }
@@ -222,32 +369,70 @@ function createElement(el: SlideElement, offsetX: number, offsetY: number, scale
         }
 
         case "image": {
-            // Create image via SVG embedding (Penpot API supports createShapeFromSvg)
             try {
-                const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(w)}" height="${Math.round(h)}">
-                    <image href="${el.dataUrl}" width="${Math.round(w)}" height="${Math.round(h)}" />
-                </svg>`;
-                const shape = penpot.createShapeFromSvg(svgStr);
-                if (shape) {
-                    shape.name = el.name;
-                    shape.x = x;
-                    shape.y = y;
-                    if (el.rotation) shape.rotation = el.rotation;
-                    return shape;
-                }
-            } catch (err) {
-                console.warn("[penpot-io] Image SVG embed failed:", err);
-            }
+                if (!el.dataUrl) throw new Error("No image data URL");
 
-            // Fallback: placeholder rect
-            const placeholder = penpot.createRectangle();
-            if (!placeholder) return null;
-            placeholder.name = `[IMG] ${el.name}`;
-            placeholder.x = x;
-            placeholder.y = y;
-            placeholder.resize(Math.max(w, 1), Math.max(h, 1));
-            placeholder.fills = [{ fillColor: "#E0E0E0", fillOpacity: 1 }];
-            return placeholder;
+                const imgName = el.name || "Image";
+                console.log(`[penpot-io] Image "${imgName}": len=${el.dataUrl.length}`);
+
+                // Extract base64 and mime from data URL
+                const base64Match = el.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+                if (!base64Match) throw new Error("Invalid data URL format");
+                
+                const mimeType = base64Match[1];
+                const base64Data = base64Match[2];
+
+                // Decode base64 to Uint8Array WITHOUT atob (SES-safe)
+                const lookup = new Uint8Array(256);
+                const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                for (let i = 0; i < chars.length; i++) lookup[chars.charCodeAt(i)] = i;
+
+                const len = base64Data.length;
+                let padding = 0;
+                if (base64Data[len - 1] === "=") padding++;
+                if (base64Data[len - 2] === "=") padding++;
+                const byteLen = (len * 3 / 4) - padding;
+                const bytes = new Uint8Array(byteLen);
+
+                let p = 0;
+                for (let i = 0; i < len; i += 4) {
+                    const a = lookup[base64Data.charCodeAt(i)];
+                    const b = lookup[base64Data.charCodeAt(i + 1)];
+                    const c = lookup[base64Data.charCodeAt(i + 2)];
+                    const d = lookup[base64Data.charCodeAt(i + 3)];
+                    bytes[p++] = (a << 2) | (b >> 4);
+                    if (p < byteLen) bytes[p++] = ((b & 15) << 4) | (c >> 2);
+                    if (p < byteLen) bytes[p++] = ((c & 3) << 6) | d;
+                }
+
+                console.log(`[penpot-io] Image "${imgName}": decoded ${bytes.length} bytes, mime=${mimeType}`);
+
+                const uploaded = await penpot.uploadMediaData(imgName, bytes, mimeType);
+                console.log(`[penpot-io] Image "${imgName}": uploadMediaData OK, id=${uploaded?.id}`);
+
+                const rect = penpot.createRectangle();
+                if (!rect) return null;
+                rect.name = imgName;
+                rect.x = x;
+                rect.y = y;
+                rect.resize(Math.max(w, 1), Math.max(h, 1));
+                rect.fills = [{
+                    fillOpacity: 1,
+                    fillImage: uploaded,
+                }];
+                if (el.rotation) rect.rotation = el.rotation;
+                return rect;
+            } catch (err) {
+                console.warn("[penpot-io] Image failed:", el.name, err);
+                const placeholder = penpot.createRectangle();
+                if (!placeholder) return null;
+                placeholder.name = `[IMG] ${el.name}`;
+                placeholder.x = x;
+                placeholder.y = y;
+                placeholder.resize(Math.max(w, 1), Math.max(h, 1));
+                placeholder.fills = [{ fillColor: "#E0E0E0", fillOpacity: 1 }];
+                return placeholder;
+            }
         }
 
         case "shape": {
@@ -265,7 +450,6 @@ function createElement(el: SlideElement, offsetX: number, offsetY: number, scale
         }
 
         case "line": {
-            // Lines via SVG
             try {
                 const lx2 = el.x2 * scale;
                 const ly2 = el.y2 * scale;
@@ -283,7 +467,171 @@ function createElement(el: SlideElement, offsetX: number, offsetY: number, scale
             return null;
         }
 
+        case "group": {
+            // Children already have slide-space coordinates from parser transform
+            // Use original offset (slide position), not group position
+            const children: any[] = [];
+            for (const child of el.children) {
+                const created = await createElement(child, offsetX, offsetY, scale);
+                if (created) {
+                    if (Array.isArray(created)) children.push(...created);
+                    else children.push(created);
+                }
+            }
+            if (children.length > 0) {
+                try {
+                    const group = penpot.group(children);
+                    if (group) {
+                        group.name = el.name;
+                        return group;
+                    }
+                } catch (_) { }
+            }
+            return children.length > 0 ? children : null;
+        }
+
         default:
             return null;
     }
+}
+
+// ─── EXPORT ───────────────────────────────────────────────
+
+function exportBoards(): SlideData[] {
+    const page = penpot.currentPage;
+    if (!page) return [];
+
+    // Get selected shapes, or all top-level shapes if none selected
+    let shapes = penpot.selection;
+    if (!shapes || shapes.length === 0) {
+        // Use page children (boards)
+        shapes = (page as any).children || [];
+    }
+
+    if (!shapes || shapes.length === 0) return [];
+
+    const slides: SlideData[] = [];
+
+    for (let i = 0; i < shapes.length; i++) {
+        const shape = shapes[i];
+        const elements: SlideElement[] = [];
+
+        // Get shape bounds
+        const sw = (shape as any).width || 960;
+        const sh = (shape as any).height || 540;
+
+        // Extract fill color as background
+        let background = "#FFFFFF";
+        try {
+            const fills = (shape as any).fills;
+            if (fills && fills.length > 0 && fills[0].fillColor) {
+                background = fills[0].fillColor;
+            }
+        } catch (_) { }
+
+        // If shape has children (board/group), extract them
+        const children = (shape as any).children || [];
+        for (const child of children) {
+            try {
+                const el = shapeToElement(child, (shape as any).x || 0, (shape as any).y || 0);
+                if (el) elements.push(el);
+            } catch (_) { }
+        }
+
+        // If no children, add the shape itself as an element
+        if (elements.length === 0) {
+            const el = shapeToElement(shape, 0, 0);
+            if (el) elements.push(el);
+        }
+
+        slides.push({
+            index: i,
+            width: sw,
+            height: sh,
+            elements,
+            background,
+        });
+    }
+
+    return slides;
+}
+
+/** Convert a Penpot shape to a SlideElement */
+function shapeToElement(shape: any, offsetX: number, offsetY: number): SlideElement | null {
+    const name = shape.name || "Element";
+    const x = (shape.x || 0) - offsetX;
+    const y = (shape.y || 0) - offsetY;
+    const width = shape.width || 0;
+    const height = shape.height || 0;
+    const rotation = shape.rotation || 0;
+
+    if (width < 1 || height < 1) return null;
+
+    const type = shape.type;
+
+    // Get fill
+    let fill: string | undefined;
+    try {
+        const fills = shape.fills;
+        if (fills && fills.length > 0 && fills[0].fillColor) {
+            fill = fills[0].fillColor;
+        }
+    } catch (_) { }
+
+    // Get stroke
+    let stroke: string | undefined;
+    let strokeWidth: number | undefined;
+    try {
+        const strokes = shape.strokes;
+        if (strokes && strokes.length > 0) {
+            stroke = strokes[0].strokeColor;
+            strokeWidth = strokes[0].strokeWidth;
+        }
+    } catch (_) { }
+
+    if (type === "text" || shape.characters) {
+        const characters = shape.characters || "";
+        let fontSize = 14;
+        let fontWeight = "400";
+        let color = "#333333";
+
+        try {
+            const range = shape.getRange?.(0, characters.length);
+            if (range) {
+                fontSize = (range as any).fontSize || 14;
+                fontWeight = (range as any).fontWeight || "400";
+                const fills = range.fills;
+                if (fills && fills.length > 0) color = fills[0].fillColor || "#333333";
+            }
+        } catch (_) { }
+
+        return {
+            type: "text",
+            name, x, y, width, height, rotation: rotation || undefined,
+            text: characters,
+            fontSize, fontWeight, color,
+        };
+    }
+
+    if (type === "circle" || type === "ellipse") {
+        return {
+            type: "ellipse",
+            name, x, y, width, height,
+            fill, stroke, strokeWidth,
+            rotation: rotation || undefined,
+        };
+    }
+
+    // Default: rect
+    if (fill || stroke) {
+        return {
+            type: "rect",
+            name, x, y, width, height,
+            fill, stroke, strokeWidth,
+            cornerRadius: shape.borderRadius || undefined,
+            rotation: rotation || undefined,
+        };
+    }
+
+    return null;
 }
