@@ -21,10 +21,13 @@ Open-source import & export plugin for [Penpot](https://penpot.app) — the open
 - **Dark/light** theme support
 
 ### Planned
-- SVG batch import
-- Figma JSON import
-- Export to PPTX
-- Export to PDF
+- Export to PPTX (Penpot → PowerPoint)
+
+### Not needed (Penpot does natively)
+- SVG import/export — built-in
+- PDF export — built-in (boards → PDF)
+- Figma import — official Figma Exporter Plugin
+- PNG/JPG/WEBP — built-in
 
 ## Development
 
