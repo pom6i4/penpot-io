@@ -14,7 +14,8 @@
     "dependencies": {
         "@penpot/plugin-styles": "^1.4.1",
         "@penpot/plugin-types": "^1.4.1",
-        "jszip": "^3.10.1"
+        "jszip": "^3.10.1",
+        "pdfjs-dist": "^5.6.205"
     },
     "devDependencies": {
         "typescript": "^5.8.3",

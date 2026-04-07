@@ -1,10 +1,11 @@
 /**
  * main.ts — UI logic for penpot-io plugin.
  *
- * Handles file drop/select, PPTX parsing, and communication with plugin sandbox.
+ * Handles file drop/select, PPTX/PDF parsing, and communication with plugin sandbox.
  */
 
 import { parsePptx } from "./pptx-parser";
+import { parsePdf } from "./pdf-parser";
 import type { SlideData, ImportOptions, PluginMessage } from "./types";
 
 // ─── Theme ────────────────────────────────────────────────
@@ -83,8 +84,9 @@ btnClear.addEventListener("click", clearFile);
 // ─── Process File ─────────────────────────────────────────
 
 async function processFile(file: File) {
-    if (!file.name.toLowerCase().endsWith(".pptx")) {
-        showStatus("Only .pptx files are supported (for now)", "error");
+    const ext = file.name.toLowerCase().split(".").pop() || "";
+    if (!['pptx', 'pdf'].includes(ext)) {
+        showStatus("Supported formats: .pptx, .pdf", "error");
         return;
     }
 
@@ -96,19 +98,27 @@ async function processFile(file: File) {
 
     try {
         fileBuffer = await file.arrayBuffer();
-        showProgress("Parsing PPTX…", 30);
 
-        parsedSlides = await parsePptx(fileBuffer, (msg) => {
-            progressText.textContent = msg;
-        });
+        if (ext === "pptx") {
+            showProgress("Parsing PPTX…", 30);
+            parsedSlides = await parsePptx(fileBuffer, (msg) => {
+                progressText.textContent = msg;
+            });
+        } else if (ext === "pdf") {
+            showProgress("Parsing PDF…", 30);
+            parsedSlides = await parsePdf(fileBuffer, (msg) => {
+                progressText.textContent = msg;
+            });
+        }
 
         showProgress("Done!", 100);
         setTimeout(() => hideProgress(), 500);
 
         // Update UI
+        const unitName = ext === "pdf" ? "pages" : "slides";
         fileNameEl.textContent = file.name;
         fileSizeEl.textContent = formatSize(file.size);
-        fileMetaEl.textContent = `${parsedSlides.length} slides, ${parsedSlides.reduce((s, sl) => s + sl.elements.length, 0)} elements`;
+        fileMetaEl.textContent = `${parsedSlides.length} ${unitName}, ${parsedSlides.reduce((s, sl) => s + sl.elements.length, 0)} elements`;
         fileInfo.classList.add("visible");
 
         // Show slides preview
