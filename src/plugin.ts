@@ -443,6 +443,56 @@ async function createElement(el: SlideElement, offsetX: number, offsetY: number,
                     shape.x = x;
                     shape.y = y;
                     if (el.rotation) shape.rotation = el.rotation;
+
+                    // Override Penpot's SVG-inferred fills/strokes
+                    try {
+                        if (el.noFill) {
+                            // Transparent fill — must set to empty array
+                            shape.fills = [] as any;
+                        } else if (el.fill || el.gradient) {
+                            const fills = buildFills(el);
+                            if (fills.length > 0) shape.fills = fills as any;
+                        }
+
+                        if (el.stroke && el.strokeWidth) {
+                            shape.strokes = [{
+                                strokeColor: el.stroke,
+                                strokeOpacity: 1,
+                                strokeWidth: el.strokeWidth * scale,
+                                strokeAlignment: "center" as any,
+                            }] as any;
+                        }
+
+                        if (el.opacity !== undefined && el.opacity < 1) {
+                            (shape as any).opacity = el.opacity;
+                        }
+                    } catch (_) { }
+
+                    // If shape is a group (createShapeFromSvg returns group for complex SVG),
+                    // try to apply fills to children
+                    try {
+                        const children = (shape as any).children;
+                        if (children && Array.isArray(children)) {
+                            for (const child of children) {
+                                try {
+                                    if (el.noFill) {
+                                        child.fills = [] as any;
+                                    } else if (el.fill) {
+                                        child.fills = [{ fillColor: el.fill, fillOpacity: 1 }] as any;
+                                    }
+                                    if (el.stroke && el.strokeWidth) {
+                                        child.strokes = [{
+                                            strokeColor: el.stroke,
+                                            strokeOpacity: 1,
+                                            strokeWidth: el.strokeWidth * scale,
+                                            strokeAlignment: "center" as any,
+                                        }] as any;
+                                    }
+                                } catch (_) { }
+                            }
+                        }
+                    } catch (_) { }
+
                     return shape;
                 }
             } catch (_) { }

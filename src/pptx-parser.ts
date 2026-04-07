@@ -808,6 +808,8 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                         name: shapeName,
                         x, y, width: w, height: h,
                         svg: svgStr,
+                        fill, gradient, stroke, strokeWidth,
+                        opacity,
                         rotation: rotation || undefined,
                         shadow,
                     } as any);
@@ -822,6 +824,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                         name: shapeName,
                         x, y, width: w, height: h,
                         svg: svgStr,
+                        noFill: true, stroke, strokeWidth,
                         rotation: rotation || undefined,
                         shadow,
                     } as any);

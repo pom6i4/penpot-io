@@ -134,6 +134,11 @@ export interface ImageElement extends BaseElement {
 export interface ShapeElement extends BaseElement {
     type: "shape";
     svg: string; // raw SVG string
+    fill?: string;
+    gradient?: GradientFill;
+    stroke?: string;
+    strokeWidth?: number;
+    noFill?: boolean;  // explicitly no fill (transparent)
 }
 
 export interface LineElement extends BaseElement {
