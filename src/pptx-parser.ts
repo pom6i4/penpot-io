@@ -1004,6 +1004,249 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
             return children;
         }
 
+        // ─── Helper: parse table from graphicFrame ──────────────
+        function parseTable(gf: Element): SlideElement[] {
+            const result: SlideElement[] = [];
+            const gfSpPr = gf.querySelector("xfrm");
+            if (!gfSpPr) return result;
+            const off = gfSpPr.querySelector("off");
+            const ext = gfSpPr.querySelector("ext");
+            const tableX = off ? emuToPx(parseInt(off.getAttribute("x") || "0", 10)) : 0;
+            const tableY = off ? emuToPx(parseInt(off.getAttribute("y") || "0", 10)) : 0;
+            const tableW = ext ? emuToPx(parseInt(ext.getAttribute("cx") || "0", 10)) : 0;
+            const tableH = ext ? emuToPx(parseInt(ext.getAttribute("cy") || "0", 10)) : 0;
+            if (tableW < 2 || tableH < 2) return result;
+
+            // Find tbl element
+            let tbl: Element | null = null;
+            for (const el of gf.querySelectorAll("*")) {
+                if (el.localName === "tbl" || el.tagName.endsWith(":tbl") || el.tagName === "tbl") {
+                    tbl = el;
+                    break;
+                }
+            }
+            if (!tbl) return result;
+
+            // Get grid column widths
+            const colWidths: number[] = [];
+            for (const gc of tbl.querySelectorAll("*")) {
+                if (gc.localName === "gridCol" || gc.tagName.endsWith(":gridCol")) {
+                    colWidths.push(emuToPx(parseInt(gc.getAttribute("w") || "0", 10)));
+                }
+            }
+            // Scale columns to fit table width
+            const totalColW = colWidths.reduce((s, w) => s + w, 0);
+            const colScale = totalColW > 0 ? tableW / totalColW : 1;
+            const scaledCols = colWidths.map(w => w * colScale);
+
+            // Parse rows
+            let curY = tableY;
+            for (const tr of tbl.children) {
+                const trTag = tr.localName || tr.tagName.replace(/.*:/, "");
+                if (trTag !== "tr") continue;
+                const rowH = emuToPx(parseInt(tr.getAttribute("h") || "0", 10)) * (tableH > 0 && totalColW > 0 ? 1 : 1);
+
+                let curX = tableX;
+                let colIdx = 0;
+                for (const tc of tr.children) {
+                    const tcTag = tc.localName || tc.tagName.replace(/.*:/, "");
+                    if (tcTag !== "tc") continue;
+
+                    const cellW = scaledCols[colIdx] || 50;
+                    const gridSpan = parseInt(tc.getAttribute("gridSpan") || "1", 10);
+                    const spanW = scaledCols.slice(colIdx, colIdx + gridSpan).reduce((s, w) => s + w, 0) || cellW;
+
+                    // Cell background
+                    const tcPr = tc.querySelector("tcPr");
+                    let cellFill: string | undefined;
+                    if (tcPr) {
+                        for (const ch of tcPr.children) {
+                            const ct = ch.localName || ch.tagName.replace(/.*:/, "");
+                            if (ct === "solidFill") {
+                                cellFill = parseColor(ch as Element);
+                            } else if (ct === "noFill") {
+                                cellFill = undefined;
+                            }
+                        }
+                    }
+
+                    // Cell background rect
+                    if (cellFill) {
+                        result.push({
+                            type: "rect",
+                            name: `Cell`,
+                            x: curX, y: curY, width: spanW, height: rowH,
+                            fill: cellFill,
+                            stroke: "#cccccc", strokeWidth: 0.5,
+                        } as RectElement);
+                    }
+
+                    // Cell text
+                    const txBody = tc.querySelector("txBody");
+                    if (txBody) {
+                        const textData = extractText(txBody, usedFonts);
+                        if (textData.text.trim()) {
+                            const pad = 4; // 4px padding
+                            result.push({
+                                type: "text",
+                                name: `CellText`,
+                                x: curX + pad, y: curY + pad,
+                                width: Math.max(10, spanW - pad * 2),
+                                height: Math.max(10, rowH - pad * 2),
+                                text: textData.text,
+                                fontSize: textData.fontSize,
+                                fontWeight: textData.fontWeight,
+                                fontFamily: textData.fontFamily,
+                                color: textData.color,
+                                align: textData.align,
+                                italic: textData.italic,
+                            } as TextElement);
+                        }
+                    }
+
+                    curX += spanW;
+                    colIdx += gridSpan;
+                }
+                curY += rowH;
+            }
+            return result;
+        }
+
+        // ─── Helper: parse shapes from an spTree (used for layout/master) ──
+        function parseSpTreeElements(spTree: Element, relMap: Map<string, string>): SlideElement[] {
+            const els: SlideElement[] = [];
+            for (const child of spTree.children) {
+                const tag = child.localName || child.tagName.replace(/.*:/, "");
+
+                // Skip placeholders (they are filled by slide content)
+                const hasPlaceholder = !!child.querySelector("nvSpPr ph, nvPicPr ph, nvGrpSpPr ph");
+                if (hasPlaceholder) continue;
+
+                // Skip think-cell data
+                const nvCNvPr = child.querySelector("nvSpPr cNvPr, nvPicPr cNvPr, nvGrpSpPr cNvPr");
+                const elName = nvCNvPr?.getAttribute("name") || "";
+                if (elName.includes("think-cell")) continue;
+
+                if (tag === "sp") {
+                    els.push(...parseShapeElement(child));
+                } else if (tag === "grpSp") {
+                    try {
+                        const grpSpPr = child.querySelector("grpSpPr");
+                        if (!grpSpPr) continue;
+                        const xfrm = grpSpPr.querySelector("xfrm");
+                        if (!xfrm) continue;
+                        const off = xfrm.querySelector("off");
+                        const ext = xfrm.querySelector("ext");
+                        const chOff = xfrm.querySelector("chOff");
+                        const chExt = xfrm.querySelector("chExt");
+                        const gx = off ? emuToPx(parseInt(off.getAttribute("x") || "0", 10)) : 0;
+                        const gy = off ? emuToPx(parseInt(off.getAttribute("y") || "0", 10)) : 0;
+                        const gw = ext ? emuToPx(parseInt(ext.getAttribute("cx") || "0", 10)) : 0;
+                        const gh = ext ? emuToPx(parseInt(ext.getAttribute("cy") || "0", 10)) : 0;
+                        const cox = chOff ? emuToPx(parseInt(chOff.getAttribute("x") || "0", 10)) : 0;
+                        const coy = chOff ? emuToPx(parseInt(chOff.getAttribute("y") || "0", 10)) : 0;
+                        const cw = chExt ? emuToPx(parseInt(chExt.getAttribute("cx") || "0", 10)) : gw;
+                        const ch = chExt ? emuToPx(parseInt(chExt.getAttribute("cy") || "0", 10)) : gh;
+                        const topGrpFill = getGroupFillColor(grpSpPr);
+                        const grpChildren = parseGroupChildren(child, gx, gy, gw, gh, cox, coy, cw, ch, topGrpFill);
+                        if (grpChildren.length > 0) {
+                            els.push({
+                                type: "group",
+                                name: child.querySelector("nvGrpSpPr cNvPr")?.getAttribute("name") || "Group",
+                                x: gx, y: gy, width: gw, height: gh,
+                                children: grpChildren,
+                            } as GroupElement);
+                        }
+                    } catch (_) { }
+                } else if (tag === "pic") {
+                    try {
+                        const picSpPr = child.querySelector("spPr");
+                        if (!picSpPr) continue;
+                        const pt = parseTransform(picSpPr);
+                        const blipFill = child.querySelector("blipFill blip");
+                        if (!blipFill) continue;
+                        const rEmbed = blipFill.getAttributeNS(
+                            "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "embed"
+                        ) || blipFill.getAttribute("r:embed") || "";
+                        const mediaRef = relMap.get(rEmbed);
+                        if (!mediaRef) continue;
+                        const dataUrl = mediaCache.get(mediaRef);
+                        if (!dataUrl) continue;
+                        const picNvPr = child.querySelector("nvPicPr cNvPr");
+                        els.push({
+                            type: "image",
+                            name: picNvPr?.getAttribute("name") || "Image",
+                            x: pt.x, y: pt.y, width: pt.w, height: pt.h,
+                            dataUrl,
+                            mimeType: dataUrl.split(";")[0].split(":")[1] || "image/png",
+                            rotation: pt.rotation || undefined,
+                        } as ImageElement);
+                    } catch (_) { }
+                }
+            }
+            return els;
+        }
+
+        // ─── Parse Layout & Master shapes (decorative, non-placeholder) ──
+        const layoutElements: SlideElement[] = [];
+        if (layoutPath) {
+            try {
+                const layoutFile = zip.file(layoutPath);
+                if (layoutFile) {
+                    const layoutXml = new DOMParser().parseFromString(await layoutFile.async("string"), "application/xml");
+                    const layoutRelsPath = layoutPath.replace("slideLayouts/", "slideLayouts/_rels/") + ".rels";
+                    const layoutRelsFile = zip.file(layoutRelsPath);
+                    const layoutRelMap2 = new Map<string, string>();
+                    let masterPath2 = "";
+                    if (layoutRelsFile) {
+                        const lrXml2 = new DOMParser().parseFromString(await layoutRelsFile.async("string"), "application/xml");
+                        for (const rel of lrXml2.querySelectorAll("Relationship")) {
+                            const rId = rel.getAttribute("Id") || "";
+                            const tgt = (rel.getAttribute("Target") || "").replace(/^\.\.\//, "");
+                            layoutRelMap2.set(rId, tgt);
+                            if ((rel.getAttribute("Type") || "").includes("slideMaster")) {
+                                masterPath2 = tgt.startsWith("ppt/") ? tgt : `ppt/${tgt}`;
+                            }
+                        }
+                    }
+
+                    // Master shapes first (behind layout)
+                    if (masterPath2) {
+                        try {
+                            const masterFile = zip.file(masterPath2);
+                            if (masterFile) {
+                                const masterXml = new DOMParser().parseFromString(await masterFile.async("string"), "application/xml");
+                                const masterRelsPath = masterPath2.replace("slideMasters/", "slideMasters/_rels/") + ".rels";
+                                const masterRelsFile = zip.file(masterRelsPath);
+                                const masterRelMap2 = new Map<string, string>();
+                                if (masterRelsFile) {
+                                    const mrXml2 = new DOMParser().parseFromString(await masterRelsFile.async("string"), "application/xml");
+                                    for (const rel of mrXml2.querySelectorAll("Relationship")) {
+                                        masterRelMap2.set(
+                                            rel.getAttribute("Id") || "",
+                                            (rel.getAttribute("Target") || "").replace(/^\.\.\//, "")
+                                        );
+                                    }
+                                }
+                                const masterSpTree = masterXml.querySelector("spTree");
+                                if (masterSpTree) {
+                                    layoutElements.push(...parseSpTreeElements(masterSpTree, masterRelMap2));
+                                }
+                            }
+                        } catch (_) { }
+                    }
+
+                    // Layout shapes (on top of master, behind slide)
+                    const layoutSpTree = layoutXml.querySelector("spTree");
+                    if (layoutSpTree) {
+                        layoutElements.push(...parseSpTreeElements(layoutSpTree, layoutRelMap2));
+                    }
+                }
+            } catch (e) {
+                log(`Layout/master shapes failed for slide ${i + 1}: ${e}`);
+            }
+        }
+
         // ─── SINGLE PASS: parse spTree children in order (z-order) ──
         const spTree = xml.querySelector("spTree");
         if (spTree) {
@@ -1078,8 +1321,24 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                     } catch (err) {
                         console.warn(`[penpot-io] Picture parse error:`, err);
                     }
+
+                } else if (tag === "graphicFrame") {
+                    // Parse tables from graphicFrame
+                    try {
+                        const gfName = child.querySelector("nvGraphicFramePr cNvPr, cNvPr")?.getAttribute("name") || "";
+                        if (gfName.includes("think-cell")) continue; // Skip think-cell metadata
+                        const tableEls = parseTable(child);
+                        if (tableEls.length > 0) {
+                            elements.push(...tableEls);
+                        }
+                    } catch (_) { }
                 }
             }
+        }
+
+        // Prepend layout/master elements (behind slide content)
+        if (layoutElements.length > 0) {
+            elements.unshift(...layoutElements);
         }
 
         slides.push({

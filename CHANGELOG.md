@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-04-07
+
+### Added
+- **Table parsing** — `graphicFrame` elements containing `<a:tbl>` are now parsed into cell rects + text, with proper column widths, row heights, cell fills, gridSpan support, and text alignment
+- **Layout/Master shape inheritance** — decorative non-placeholder shapes from Slide Layouts and Slide Masters are now imported behind slide content (fixes missing backgrounds, logos, and decorative elements from templates)
+- **graphicFrame handling** — graphicFrame elements are now processed in the main parsing loop; think-cell metadata is explicitly skipped
+- **parseSpTreeElements helper** — reusable function to parse shapes from any spTree (slide, layout, master) with proper relationship resolution
+
 ## [0.3.1] - 2026-04-07
 
 ### Fixed
