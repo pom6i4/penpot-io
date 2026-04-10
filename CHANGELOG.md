@@ -1,3 +1,7 @@
+## [0.5.1] - 2026-04-10
+### Fixed
+- Fixed Agile Encryption decryption (`AES-CBC` NoPadding fallback logic in Web Crypto API) to properly support password-protected PPTX files.
+
 # Changelog
 
 All notable changes to this project will be documented in this file.

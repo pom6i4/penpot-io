@@ -83,20 +83,29 @@ async function aesDecryptCBC(key: Uint8Array, iv: Uint8Array, data: Uint8Array):
 
 async function aesDecryptCBCNoPad(key: Uint8Array, iv: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
     const cryptoKey = await crypto.subtle.importKey(
-        "raw", key, { name: "AES-CBC" }, false, ["decrypt"],
+        "raw", key, { name: "AES-CBC" }, false, ["encrypt", "decrypt"],
     );
-    const blockSize = 16;
-    const padded = new Uint8Array(data.length + blockSize);
-    padded.set(data);
-    for (let i = data.length; i < padded.length; i++) {
-        padded[i] = blockSize;
-    }
+    
+    // We need to append a dummy ciphertext block that decrypts to valid PKCS7 padding ([16, ..., 16]).
+    // To do this, we encrypt a plaintext block of sixteens.
+    // The IV for this dummy block is the last 16 bytes of the actual ciphertext.
+    const lastBlock = data.length >= 16 ? data.slice(-16) : iv;
+    const dummyPlain = new Uint8Array(16);
+    dummyPlain.fill(16);
+    
+    const dummyEnc = await crypto.subtle.encrypt({ name: "AES-CBC", iv: lastBlock }, cryptoKey, dummyPlain);
+    const dummyCipher = new Uint8Array(dummyEnc).slice(0, 16);
+    
+    const paddedCipher = new Uint8Array(data.length + 16);
+    paddedCipher.set(data, 0);
+    paddedCipher.set(dummyCipher, data.length);
+    
     try {
         const decrypted = await crypto.subtle.decrypt(
-            { name: "AES-CBC", iv }, cryptoKey, padded,
+            { name: "AES-CBC", iv }, cryptoKey, paddedCipher,
         );
         return new Uint8Array(decrypted).slice(0, data.length);
-    } catch {
+    } catch (err) {
         throw new Error("AES decryption failed — wrong password?");
     }
 }
