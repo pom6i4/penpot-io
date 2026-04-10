@@ -33,10 +33,11 @@ let SCHEME_COLORS: Record<string, string> = {
     "hlink": "#0563C1", "folHlink": "#954F72",
 };
 
-/** Parse theme colors from ppt/theme/theme1.xml */
-function parseThemeColors(themeXml: Document): void {
-    const clrScheme = themeXml.querySelector("themeElements clrScheme");
-    if (!clrScheme) return;
+/** Parse theme colors from ppt/theme/theme*.xml */
+function parseThemeColors(themeXml: Document): Record<string, string> {
+    const colors: Record<string, string> = { ...SCHEME_COLORS };
+    const clrScheme = themeXml.querySelector("themeElements clrScheme, clrScheme");
+    if (!clrScheme) return colors;
 
     // Map theme element tag names to scheme color keys
     const tagMap: Record<string, string[]> = {
@@ -61,7 +62,7 @@ function parseThemeColors(themeXml: Document): void {
         if (srgb) {
             const val = srgb.getAttribute("val");
             if (val) {
-                for (const k of keys) SCHEME_COLORS[k] = `#${val}`;
+                for (const k of keys) colors[k] = `#${val}`;
             }
             continue;
         }
@@ -69,10 +70,11 @@ function parseThemeColors(themeXml: Document): void {
         if (sys) {
             const lastClr = sys.getAttribute("lastClr");
             if (lastClr) {
-                for (const k of keys) SCHEME_COLORS[k] = `#${lastClr}`;
+                for (const k of keys) colors[k] = `#${lastClr}`;
             }
         }
     }
+    return colors;
 }
 
 /** Convert hex color string to RGB components */
@@ -131,11 +133,11 @@ function hslToRgb(h: number, s: number, l: number): { r: number; g: number; b: n
 }
 
 /** Apply OOXML color modifiers (lumMod, lumOff, tint, shade, satMod) to a color */
-function applyColorModifiers(baseHex: string, clrNode: Element): string {
+function applyColorModifiers(baseHex: string, node: Element): string {
     let { r, g, b } = hexToRgb(baseHex);
 
     // Tint: blend toward white
-    const tintEl = clrNode.querySelector("tint");
+    const tintEl = node.querySelector("tint");
     if (tintEl) {
         const tintVal = parseInt(tintEl.getAttribute("val") || "100000", 10) / 100000;
         r = Math.round(r * tintVal + 255 * (1 - tintVal));
@@ -144,7 +146,7 @@ function applyColorModifiers(baseHex: string, clrNode: Element): string {
     }
 
     // Shade: blend toward black
-    const shadeEl = clrNode.querySelector("shade");
+    const shadeEl = node.querySelector("shade");
     if (shadeEl) {
         const shadeVal = parseInt(shadeEl.getAttribute("val") || "100000", 10) / 100000;
         r = Math.round(r * shadeVal);
@@ -153,8 +155,8 @@ function applyColorModifiers(baseHex: string, clrNode: Element): string {
     }
 
     // LumMod/LumOff: luminance modification
-    const lumModEl = clrNode.querySelector("lumMod");
-    const lumOffEl = clrNode.querySelector("lumOff");
+    const lumModEl = node.querySelector("lumMod");
+    const lumOffEl = node.querySelector("lumOff");
     if (lumModEl || lumOffEl) {
         const lumMod = lumModEl ? parseInt(lumModEl.getAttribute("val") || "100000", 10) / 100000 : 1;
         const lumOff = lumOffEl ? parseInt(lumOffEl.getAttribute("val") || "0", 10) / 100000 : 0;
@@ -165,7 +167,7 @@ function applyColorModifiers(baseHex: string, clrNode: Element): string {
     }
 
     // SatMod: saturation modification
-    const satModEl = clrNode.querySelector("satMod");
+    const satModEl = node.querySelector("satMod");
     if (satModEl) {
         const satMod = parseInt(satModEl.getAttribute("val") || "100000", 10) / 100000;
         let { h, s, l } = rgbToHsl(r, g, b);
@@ -177,29 +179,31 @@ function applyColorModifiers(baseHex: string, clrNode: Element): string {
     return rgbToHex(r, g, b);
 }
 
-function parseColor(node: Element | null, defaultColor = "#333333"): string {
+function parseColor(node: Element | null, currentColors: Record<string, string>, defaultColor = "#333333"): string {
     if (!node) return defaultColor;
+
+    const prst = node.querySelector("prstClr");
+    if (prst) {
+        const val = prst.getAttribute("val");
+        if (val === "white") return "#FFFFFF";
+        if (val === "black") return "#000000";
+        // Can add more preset colors if needed, but white and black are the most common
+    }
 
     const srgb = node.querySelector("srgbClr");
     if (srgb) {
         const val = srgb.getAttribute("val");
         if (!val) return defaultColor;
         const baseColor = `#${val}`;
-        // Apply color modifiers if any (tint, shade, lumMod, lumOff, satMod)
-        if (srgb.children.length > 0) {
-            return applyColorModifiers(baseColor, srgb);
-        }
+        if (srgb.children.length > 0) return applyColorModifiers(baseColor, srgb);
         return baseColor;
     }
 
     const scheme = node.querySelector("schemeClr");
     if (scheme) {
         const val = scheme.getAttribute("val") || "";
-        const baseColor = SCHEME_COLORS[val] || defaultColor;
-        // Apply color modifiers
-        if (scheme.children.length > 0) {
-            return applyColorModifiers(baseColor, scheme);
-        }
+        const baseColor = currentColors[val] || defaultColor;
+        if (scheme.children.length > 0) return applyColorModifiers(baseColor, scheme);
         return baseColor;
     }
 
@@ -209,7 +213,7 @@ function parseColor(node: Element | null, defaultColor = "#333333"): string {
 /** Parse alpha from color node (0-1) */
 function parseAlpha(node: Element | null): number {
     if (!node) return 1;
-    const clr = node.querySelector("srgbClr, schemeClr");
+    const clr = node.querySelector("srgbClr, schemeClr, prstClr");
     if (!clr) return 1;
     const alpha = clr.querySelector("alpha");
     if (!alpha) return 1;
@@ -220,7 +224,7 @@ function parseAlpha(node: Element | null): number {
 
 // ─── Gradient Parsing ─────────────────────────────────────
 
-function parseGradientFill(gradFill: Element): GradientFill | undefined {
+function parseGradientFill(gradFill: Element, currentColors: Record<string, string>): GradientFill | undefined {
     const gsLst = gradFill.querySelector("gsLst");
     if (!gsLst) return undefined;
 
@@ -228,7 +232,7 @@ function parseGradientFill(gradFill: Element): GradientFill | undefined {
     const gsEls = gsLst.querySelectorAll("gs");
     for (const gs of gsEls) {
         const pos = parseInt(gs.getAttribute("pos") || "0", 10) / 1000; // pos is in 1000ths of percent
-        const color = parseColor(gs);
+        const color = parseColor(gs, currentColors);
         const opacity = parseAlpha(gs);
         stops.push({ color, position: pos, opacity });
     }
@@ -253,7 +257,7 @@ function parseGradientFill(gradFill: Element): GradientFill | undefined {
 
 // ─── Custom Geometry → SVG ────────────────────────────────
 
-function custGeomToSvgPath(custGeom: Element, widthPx: number, heightPx: number): string | null {
+function custGeomToSvgPath(custGeom: Element, widthPx: number, heightPx: number, offsetX: number = 0, offsetY: number = 0): string | null {
     const pathLst = custGeom.querySelector("pathLst");
     if (!pathLst) return null;
 
@@ -272,35 +276,35 @@ function custGeomToSvgPath(custGeom: Element, widthPx: number, heightPx: number)
             switch (tag) {
                 case "moveTo":
                     if (pts.length >= 1) {
-                        const px = parseFloat(pts[0].getAttribute("x") || "0") * sx;
-                        const py = parseFloat(pts[0].getAttribute("y") || "0") * sy;
+                        const px = parseFloat(pts[0].getAttribute("x") || "0") * sx + offsetX;
+                        const py = parseFloat(pts[0].getAttribute("y") || "0") * sy + offsetY;
                         cmds.push(`M${px.toFixed(1)},${py.toFixed(1)}`);
                     }
                     break;
                 case "lnTo":
                     if (pts.length >= 1) {
-                        const px = parseFloat(pts[0].getAttribute("x") || "0") * sx;
-                        const py = parseFloat(pts[0].getAttribute("y") || "0") * sy;
+                        const px = parseFloat(pts[0].getAttribute("x") || "0") * sx + offsetX;
+                        const py = parseFloat(pts[0].getAttribute("y") || "0") * sy + offsetY;
                         cmds.push(`L${px.toFixed(1)},${py.toFixed(1)}`);
                     }
                     break;
                 case "cubicBezTo":
                     if (pts.length >= 3) {
-                        const p1x = parseFloat(pts[0].getAttribute("x") || "0") * sx;
-                        const p1y = parseFloat(pts[0].getAttribute("y") || "0") * sy;
-                        const p2x = parseFloat(pts[1].getAttribute("x") || "0") * sx;
-                        const p2y = parseFloat(pts[1].getAttribute("y") || "0") * sy;
-                        const p3x = parseFloat(pts[2].getAttribute("x") || "0") * sx;
-                        const p3y = parseFloat(pts[2].getAttribute("y") || "0") * sy;
+                        const p1x = parseFloat(pts[0].getAttribute("x") || "0") * sx + offsetX;
+                        const p1y = parseFloat(pts[0].getAttribute("y") || "0") * sy + offsetY;
+                        const p2x = parseFloat(pts[1].getAttribute("x") || "0") * sx + offsetX;
+                        const p2y = parseFloat(pts[1].getAttribute("y") || "0") * sy + offsetY;
+                        const p3x = parseFloat(pts[2].getAttribute("x") || "0") * sx + offsetX;
+                        const p3y = parseFloat(pts[2].getAttribute("y") || "0") * sy + offsetY;
                         cmds.push(`C${p1x.toFixed(1)},${p1y.toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)} ${p3x.toFixed(1)},${p3y.toFixed(1)}`);
                     }
                     break;
                 case "quadBezTo":
                     if (pts.length >= 2) {
-                        const qx1 = parseFloat(pts[0].getAttribute("x") || "0") * sx;
-                        const qy1 = parseFloat(pts[0].getAttribute("y") || "0") * sy;
-                        const qx2 = parseFloat(pts[1].getAttribute("x") || "0") * sx;
-                        const qy2 = parseFloat(pts[1].getAttribute("y") || "0") * sy;
+                        const qx1 = parseFloat(pts[0].getAttribute("x") || "0") * sx + offsetX;
+                        const qy1 = parseFloat(pts[0].getAttribute("y") || "0") * sy + offsetY;
+                        const qx2 = parseFloat(pts[1].getAttribute("x") || "0") * sx + offsetX;
+                        const qy2 = parseFloat(pts[1].getAttribute("y") || "0") * sy + offsetY;
                         cmds.push(`Q${qx1.toFixed(1)},${qy1.toFixed(1)} ${qx2.toFixed(1)},${qy2.toFixed(1)}`);
                     }
                     break;
@@ -320,7 +324,7 @@ function custGeomToSvgPath(custGeom: Element, widthPx: number, heightPx: number)
 
 // ─── Shadow Parsing ───────────────────────────────────────
 
-function parseShadow(effectLst: Element | null): ShadowEffect | undefined {
+function parseShadow(effectLst: Element | null, currentColors: Record<string, string>): ShadowEffect | undefined {
     if (!effectLst) return undefined;
 
     const outerShdw = effectLst.querySelector("outerShdw");
@@ -330,7 +334,7 @@ function parseShadow(effectLst: Element | null): ShadowEffect | undefined {
     const dist = parseInt(outerShdw.getAttribute("dist") || "0", 10);
     const dir = parseInt(outerShdw.getAttribute("dir") || "0", 10);
 
-    const color = parseColor(outerShdw, "#000000");
+    const color = parseColor(outerShdw, currentColors, "#000000");
     const opacity = parseAlpha(outerShdw);
 
     // dir is in 60000ths of degree; convert to radians for offset calculation
@@ -347,14 +351,14 @@ function parseShadow(effectLst: Element | null): ShadowEffect | undefined {
     };
 }
 
-function parseGlow(effectLst: Element | null): GlowEffect | undefined {
+function parseGlow(effectLst: Element | null, currentColors: Record<string, string>): GlowEffect | undefined {
     if (!effectLst) return undefined;
 
     const glow = effectLst.querySelector("glow");
     if (!glow) return undefined;
 
     const rad = parseInt(glow.getAttribute("rad") || "0", 10);
-    const color = parseColor(glow, "#FFFFFF");
+    const color = parseColor(glow, currentColors, "#FFFFFF");
     const opacity = parseAlpha(glow);
 
     return {
@@ -373,7 +377,7 @@ function parseFontSize(val: string | null): number {
     return Math.round((hundredths / 100) * 1.333);
 }
 
-function extractText(txBody: Element, usedFonts?: Set<string>): {
+function extractText(txBody: Element, currentColors: Record<string, string>, usedFonts?: Set<string>): {
     text: string; fontSize: number; fontWeight: string;
     fontFamily?: string; color: string; italic: boolean;
     align: "left" | "center" | "right"
@@ -432,7 +436,7 @@ function extractText(txBody: Element, usedFonts?: Set<string>): {
                 }
 
                 const solidFill = rPr.querySelector("solidFill");
-                if (!styleSet && solidFill) color = parseColor(solidFill);
+                if (!styleSet && solidFill) color = parseColor(solidFill, currentColors);
 
                 if (t?.textContent?.trim()) styleSet = true;
             }
@@ -473,6 +477,7 @@ function parseTransform(spPr: Element): { x: number; y: number; w: number; h: nu
 
 function parseBackground(
     slideXml: Document,
+    currentColors: Record<string, string>,
     slideRelMap?: Map<string, string>,
     mediaCache?: Map<string, string>
 ): { color?: string; gradient?: GradientFill; image?: string } {
@@ -483,12 +488,12 @@ function parseBackground(
     if (bgPr) {
         // solidFill
         const solid = bgPr.querySelector("solidFill");
-        if (solid) return { color: parseColor(solid) };
+        if (solid) return { color: parseColor(solid, currentColors) };
 
         // gradFill
         const gradFill = bgPr.querySelector("gradFill");
         if (gradFill) {
-            const gradient = parseGradientFill(gradFill);
+            const gradient = parseGradientFill(gradFill, currentColors);
             if (gradient) return { gradient };
         }
 
@@ -509,7 +514,7 @@ function parseBackground(
     // bgRef — may contain srgbClr OR schemeClr
     const bgRef = bg.querySelector("bgRef");
     if (bgRef) {
-        const color = parseColor(bgRef);
+        const color = parseColor(bgRef, currentColors);
         if (color && color !== "#333333") return { color };
     }
 
@@ -559,7 +564,7 @@ interface FillResult {
     grpFill?: boolean;
 }
 
-function parseFill(spPr: Element): FillResult {
+function parseFill(spPr: Element, currentColors: Record<string, string>): FillResult {
     // Check direct children of spPr only (not nested in ln)
     for (const child of spPr.children) {
         const tag = child.localName || child.tagName.replace(/.*:/, "");
@@ -571,12 +576,12 @@ function parseFill(spPr: Element): FillResult {
             return { grpFill: true };
         }
         if (tag === "solidFill") {
-            const fill = parseColor(child as Element);
+            const fill = parseColor(child as Element, currentColors);
             const opacity = parseAlpha(child as Element);
             return { fill, opacity: opacity < 1 ? opacity : undefined };
         }
         if (tag === "gradFill") {
-            const gradient = parseGradientFill(child as Element);
+            const gradient = parseGradientFill(child as Element, currentColors);
             if (gradient) return { gradient };
         }
     }
@@ -586,7 +591,7 @@ function parseFill(spPr: Element): FillResult {
 
 // ─── Stroke Parsing ───────────────────────────────────────
 
-function parseStroke(spPr: Element): { stroke?: string; strokeWidth?: number } {
+function parseStroke(spPr: Element, currentColors: Record<string, string>): { stroke?: string; strokeWidth?: number } {
     const ln = spPr.querySelector("ln");
     if (!ln) return {};
 
@@ -594,7 +599,7 @@ function parseStroke(spPr: Element): { stroke?: string; strokeWidth?: number } {
     if (width === 0) return {};
 
     const solidFill = ln.querySelector("solidFill");
-    const color = solidFill ? parseColor(solidFill) : "#000000";
+    const color = solidFill ? parseColor(solidFill, currentColors) : "#000000";
 
     return { stroke: color, strokeWidth: emuToPx(width) || 1 };
 }
@@ -617,11 +622,12 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
     const zip = await JSZip.loadAsync(data);
 
     // Load theme colors from theme1.xml
+    let currentColors = { ...SCHEME_COLORS };
     try {
         const themeFile = zip.file("ppt/theme/theme1.xml");
         if (themeFile) {
             const themeXml = new DOMParser().parseFromString(await themeFile.async("string"), "application/xml");
-            parseThemeColors(themeXml);
+            currentColors = parseThemeColors(themeXml);
             log("Theme colors loaded");
         }
     } catch (_) { log("Theme colors: using defaults"); }
@@ -727,57 +733,96 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
             }
         }
 
-        let bg = parseBackground(xml, slideRelMap, mediaCache);
+        // 1. Build color resolution chain and background inheritance
+        let slideColors = { ...currentColors };
+        let layoutXml: Document | null = null;
+        let masterXml: Document | null = null;
+        let layoutRelMap = new Map<string, string>();
+        let masterRelMap = new Map<string, string>();
+        let masterPath = "";
 
-        // Inherit background from slideLayout → slideMaster if slide has none
-        if (!bg.color && !bg.gradient && !bg.image && layoutPath) {
+        if (layoutPath) {
             try {
                 const layoutFile = zip.file(layoutPath);
                 if (layoutFile) {
-                    const layoutXml = new DOMParser().parseFromString(await layoutFile.async("string"), "application/xml");
-                    // Layout rels for its own images
+                    layoutXml = new DOMParser().parseFromString(await layoutFile.async("string"), "application/xml");
                     const layoutRelsPath = layoutPath.replace("slideLayouts/", "slideLayouts/_rels/") + ".rels";
                     const layoutRelsFile = zip.file(layoutRelsPath);
-                    const layoutRelMap = new Map<string, string>();
-                    let masterPath = "";
                     if (layoutRelsFile) {
                         const lrXml = new DOMParser().parseFromString(await layoutRelsFile.async("string"), "application/xml");
                         for (const rel of lrXml.querySelectorAll("Relationship")) {
                             const rId = rel.getAttribute("Id") || "";
                             const tgt = (rel.getAttribute("Target") || "").replace(/^\.\.\//, "");
                             layoutRelMap.set(rId, tgt);
-                            const rType = rel.getAttribute("Type") || "";
-                            if (rType.includes("slideMaster")) {
+                            if ((rel.getAttribute("Type") || "").includes("slideMaster")) {
                                 masterPath = tgt.startsWith("ppt/") ? tgt : `ppt/${tgt}`;
                             }
                         }
                     }
-                    bg = parseBackground(layoutXml, layoutRelMap, mediaCache);
+                }
+            } catch (e) { log(`Layout parsing failed for slide ${i + 1}: ${e}`); }
+        }
 
-                    // If layout has no bg either, try slideMaster
-                    if (!bg.color && !bg.gradient && !bg.image && masterPath) {
-                        const masterFile = zip.file(masterPath);
-                        if (masterFile) {
-                            const masterXml = new DOMParser().parseFromString(await masterFile.async("string"), "application/xml");
-                            // Master rels
-                            const masterRelsPath = masterPath.replace("slideMasters/", "slideMasters/_rels/") + ".rels";
-                            const masterRelsFile = zip.file(masterRelsPath);
-                            const masterRelMap = new Map<string, string>();
-                            if (masterRelsFile) {
-                                const mrXml = new DOMParser().parseFromString(await masterRelsFile.async("string"), "application/xml");
-                                for (const rel of mrXml.querySelectorAll("Relationship")) {
-                                    masterRelMap.set(
-                                        rel.getAttribute("Id") || "",
-                                        (rel.getAttribute("Target") || "").replace(/^\.\.\//, "")
-                                    );
+        if (masterPath) {
+            try {
+                const masterFile = zip.file(masterPath);
+                if (masterFile) {
+                    masterXml = new DOMParser().parseFromString(await masterFile.async("string"), "application/xml");
+                    const masterRelsPath = masterPath.replace("slideMasters/", "slideMasters/_rels/") + ".rels";
+                    const masterRelsFile = zip.file(masterRelsPath);
+                    if (masterRelsFile) {
+                        const mrXml = new DOMParser().parseFromString(await masterRelsFile.async("string"), "application/xml");
+                        for (const rel of mrXml.querySelectorAll("Relationship")) {
+                            const rId = rel.getAttribute("Id") || "";
+                            const tgt = (rel.getAttribute("Target") || "").replace(/^\.\.\//, "");
+                            masterRelMap.set(rId, tgt);
+                            if ((rel.getAttribute("Type") || "").includes("theme")) {
+                                const themePath = tgt.startsWith("ppt/") ? tgt : `ppt/theme/${tgt.split("/").pop()}`;
+                                const themeFile = zip.file(themePath);
+                                if (themeFile) {
+                                    const themeXml = new DOMParser().parseFromString(await themeFile.async("string"), "application/xml");
+                                    slideColors = parseThemeColors(themeXml);
                                 }
                             }
-                            bg = parseBackground(masterXml, masterRelMap, mediaCache);
                         }
                     }
+
+                    // Parse master clrMap
+                    const clrMap = masterXml.querySelector("clrMap");
+                    if (clrMap) {
+                        const resolvedColors = { ...slideColors };
+                        for (const attr of Array.from(clrMap.attributes)) {
+                            if (slideColors[attr.value]) {
+                                resolvedColors[attr.name] = slideColors[attr.value];
+                            }
+                        }
+                        slideColors = resolvedColors;
+                    }
                 }
-            } catch (e) {
-                log(`Background inheritance failed for slide ${i + 1}: ${e}`);
+            } catch (e) { log(`Master parsing failed for slide ${i + 1}: ${e}`); }
+        }
+
+        if (layoutXml) {
+            // Parse layout clrMapOvr
+            const clrMapOvr = layoutXml.querySelector("clrMapOvr overrideClrMapping");
+            if (clrMapOvr) {
+                const resolvedColors = { ...slideColors };
+                for (const attr of Array.from(clrMapOvr.attributes)) {
+                    if (slideColors[attr.value]) {
+                        resolvedColors[attr.name] = slideColors[attr.value];
+                    }
+                }
+                slideColors = resolvedColors;
+            }
+        }
+
+        let bg = parseBackground(xml, slideColors, slideRelMap, mediaCache);
+
+        // Inherit background from slideLayout → slideMaster if slide has none
+        if (!bg.color && !bg.gradient && !bg.image && layoutXml) {
+            bg = parseBackground(layoutXml, slideColors, layoutRelMap, mediaCache);
+            if (!bg.color && !bg.gradient && !bg.image && masterXml) {
+                bg = parseBackground(masterXml, slideColors, masterRelMap, mediaCache);
             }
         }
 
@@ -791,10 +836,10 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
 
             const { x, y, w, h, rotation } = parseTransform(spPr);
             const shapeType = getShapeType(spPr);
-            const fillResult = parseFill(spPr);
-            const { stroke, strokeWidth } = parseStroke(spPr);
-            const shadow = parseShadow(spPr.querySelector("effectLst"));
-            const glow = parseGlow(spPr.querySelector("effectLst"));
+            const fillResult = parseFill(spPr, slideColors);
+            const { stroke, strokeWidth } = parseStroke(spPr, slideColors);
+            const shadow = parseShadow(spPr.querySelector("effectLst"), slideColors);
+            const glow = parseGlow(spPr.querySelector("effectLst"), slideColors);
             const cornerRadius = getCornerRadius(spPr);
             const nvSpPr = sp.querySelector("nvSpPr cNvPr");
             const shapeName = nvSpPr?.getAttribute("name") || "Shape";
@@ -892,7 +937,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
             // Text content — always parse regardless of noFill
             const txBody = sp.querySelector("txBody");
             if (txBody && txBody.querySelector("r")) {
-                const textData = extractText(txBody, usedFonts);
+                const textData = extractText(txBody, slideColors, usedFonts);
                 if (textData.text.trim()) {
                     // Apply bodyPr padding
                     const bodyPr = txBody.querySelector("bodyPr");
@@ -912,11 +957,21 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                         textH = Math.max(10, h - pt - pb);
                     }
 
-                    result.push({
-                        type: "text",
-                        name: `Text: ${shapeName}`,
-                        x: textX, y: textY, width: textW, height: textH,
-                        text: textData.text,
+                        let finalTxt = textData.text;
+                        const phType = sp.querySelector("nvSpPr ph")?.getAttribute("type");
+                        if (phType === "sldNum" || finalTxt.includes("‹#›")) {
+                            finalTxt = finalTxt.replace(/‹#›/g, (i + 1).toString());
+                            // If it's a slide number placeholder but the text extracted is empty or missing the literal, we force it.
+                            if (phType === "sldNum" && (finalTxt.trim() === "" || finalTxt === "‹#›")) {
+                                finalTxt = (i + 1).toString();
+                            }
+                        }
+
+                        result.push({
+                            type: "text",
+                            name: `Text: ${shapeName}`,
+                            x: textX, y: textY, width: textW, height: textH,
+                            text: finalTxt,
                         fontSize: textData.fontSize,
                         fontWeight: textData.fontWeight,
                         fontFamily: textData.fontFamily,
@@ -953,7 +1008,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
             for (const child of grpSpPr.children) {
                 const tag = child.localName || child.tagName.replace(/.*:/, "");
                 if (tag === "solidFill") {
-                    return parseColor(child as Element);
+                    return parseColor(child as Element, slideColors);
                 }
             }
             return undefined;
@@ -1005,6 +1060,105 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                     const nestedGrpFill = ngSpPr ? getGroupFillColor(ngSpPr) : undefined;
                     // Effective fill: own fill > parent's fill
                     const effectiveFill = nestedGrpFill || parentGroupFill;
+
+                    // --- P6: Compound vector letter check ---
+                    let isCompound = false;
+                    let combinedD = "";
+                    let commonStroke = "";
+                    let commonStrokeWidth = 0;
+                    let commonGlow: any = null;
+                    let numCustomGeoms = 0;
+                    let validCompound = true;
+                    
+                    for (const nestedSp of Array.from(csp.children)) {
+                        const nt = nestedSp.localName || nestedSp.tagName.replace(/.*:/, "");
+                        if (nt === "grpSpPr" || nt === "nvGrpSpPr") continue;
+                        if (nt !== "sp") { validCompound = false; break; }
+                        
+                        const spPr = nestedSp.querySelector("spPr");
+                        if (!spPr) { validCompound = false; break; }
+                        
+                        const fillProps = parseFill(spPr, slideColors);
+                        if (!fillProps.noFill) { validCompound = false; break; }
+                        
+                        const strokeProps = parseStroke(spPr, slideColors);
+                        if (!strokeProps.stroke || !strokeProps.strokeWidth) { validCompound = false; break; }
+                        
+                        const cG = spPr.querySelector("custGeom");
+                        if (!cG) { validCompound = false; break; }
+                        
+                        numCustomGeoms++;
+                    }
+                    
+                    if (validCompound && numCustomGeoms >= 2) {
+                        isCompound = true;
+                        for (const nestedSp of Array.from(csp.children)) {
+                            const nt = nestedSp.localName || nestedSp.tagName.replace(/.*:/, "");
+                            if (nt !== "sp") continue;
+                            const spPr = nestedSp.querySelector("spPr");
+                            if (!spPr) continue;
+                            const tr = parseTransform(spPr);
+                            const cG = spPr.querySelector("custGeom");
+                            const strokeProps = parseStroke(spPr, slideColors);
+                            const glowProps = parseGlow(spPr.querySelector("effectLst"), slideColors);
+                            if (commonStroke === "") {
+                                commonStroke = strokeProps.stroke || "";
+                                commonStrokeWidth = strokeProps.strokeWidth || 1;
+                                commonGlow = glowProps;
+                            }
+                            
+                            const scX = ncw > 0 ? slideNgw / ncw : 1;
+                            const scY = nch > 0 ? slideNgh / nch : 1;
+                            
+                            const scaledW = tr.w * scX;
+                            const scaledH = tr.h * scY;
+                            const offsetX = (tr.x - ncox) * scX;
+                            const offsetY = (tr.y - ncoy) * scY;
+                            
+                            const d = custGeomToSvgPath(cG!, scaledW, scaledH, offsetX, offsetY);
+                            if (d) combinedD += (combinedD ? " " : "") + d;
+                        }
+                    }
+
+                    if (isCompound && combinedD) {
+                        const glowPad = commonGlow ? commonGlow.radius * 2 : 0;
+                        const svgW = slideNgw + glowPad * 2;
+                        const svgH = slideNgh + glowPad * 2;
+                        let filterDef = "";
+                        let filterAttr = "";
+                        if (commonGlow) {
+                            const hexClr = commonGlow.color.replace('#', '');
+                            const r = parseInt(hexClr.substring(0,2), 16) / 255;
+                            const g = parseInt(hexClr.substring(2,4), 16) / 255;
+                            const b = parseInt(hexClr.substring(4,6), 16) / 255;
+                            const filterId = `glow_${Math.random().toString(36).substring(2,7)}`;
+                            filterDef = `<defs><filter id="${filterId}" x="-50%" y="-50%" width="200%" height="200%">` +
+                                `<feGaussianBlur in="SourceGraphic" stdDeviation="${commonGlow.radius * 0.5}" result="blur"/>` +
+                                `<feColorMatrix in="blur" type="matrix" values="${r} 0 0 0 0  0 ${g} 0 0 0  0 0 ${b} 0 0  0 0 0 ${commonGlow.opacity} 0" result="glowColor"/>` +
+                                `<feMerge><feMergeNode in="glowColor"/><feMergeNode in="SourceGraphic"/></feMerge>` +
+                                `</filter></defs>`;
+                            filterAttr = ` filter="url(#${filterId})"`;
+                        }
+                        
+                        const tfAttr = glowPad > 0 ? ` transform="translate(${glowPad},${glowPad})"` : '';
+                        const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}">${filterDef}<path d="${combinedD}" fill-rule="evenodd" fill="none" stroke="${commonStroke}" stroke-width="${commonStrokeWidth}"${filterAttr}${tfAttr}/></svg>`;
+                        
+                        children.push({
+                            type: "shape",
+                            name: csp.querySelector("nvGrpSpPr cNvPr")?.getAttribute("name") || "CompoundLetter",
+                            x: slideNgx - glowPad,
+                            y: slideNgy - glowPad,
+                            width: svgW,
+                            height: svgH,
+                            svg: svgStr,
+                            noFill: true,
+                            stroke: commonStroke,
+                            strokeWidth: commonStrokeWidth,
+                            glow: commonGlow,
+                        } as any);
+                        
+                        continue;
+                    }
 
                     const nestedChildren = parseGroupChildren(csp, slideNgx, slideNgy, slideNgw, slideNgh, ncox, ncoy, ncw, nch, effectiveFill);
                     if (nestedChildren.length > 0) {
@@ -1104,7 +1258,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                         for (const ch of tcPr.children) {
                             const ct = ch.localName || ch.tagName.replace(/.*:/, "");
                             if (ct === "solidFill") {
-                                cellFill = parseColor(ch as Element);
+                                cellFill = parseColor(ch as Element, slideColors);
                             } else if (ct === "noFill") {
                                 cellFill = undefined;
                             }
@@ -1188,7 +1342,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                     .map(t => t.textContent || "").join(" ");
                 const TEMPLATE_TEXT_PATTERNS = [
                     "Click to edit", "Образец заголовка", "Образец текста",
-                    "‹#›", "Сноска",
+                    "‹#›", "Сноска", "Источник:",
                 ];
                 const isTemplateText = TEMPLATE_TEXT_PATTERNS.some(p => allText.includes(p));
                 if (isTemplateText) continue;
@@ -1223,7 +1377,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                                 children: grpChildren,
                             } as GroupElement);
                         }
-                    } catch (_) { }
+                    } catch (err) { console.warn('[penpot-io] Layout Group parse error:', err); }
                 } else if (tag === "pic") {
                     try {
                         const picSpPr = child.querySelector("spPr");

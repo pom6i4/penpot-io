@@ -14,7 +14,9 @@
     "dependencies": {
         "@penpot/plugin-styles": "^1.4.1",
         "@penpot/plugin-types": "^1.4.1",
+        "@types/jsdom": "^28.0.1",
         "cfb": "^1.2.2",
+        "jsdom": "^29.0.2",
         "jszip": "^3.10.1",
         "pdfjs-dist": "^5.6.205",
         "pptxgenjs": "^4.0.1"
