@@ -10,6 +10,7 @@ import type {
     SlideData, SlideElement, TextElement, RectElement, EllipseElement,
     ImageElement, GroupElement, GradientFill, GradientStop, ShadowEffect, GlowEffect
 } from "./types";
+import { convertMetafileToSvgDataUrl } from "./emf-parser";
 
 // EMU (English Metric Units) → pixels conversion
 // 1 inch = 914400 EMU, 1 inch = 96 px (screen)
@@ -678,7 +679,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
 
     // Preload media — support all raster formats browsers can handle + TIFF/WDP as best-effort
     const mediaCache = new Map<string, string>();
-    const supportedExts = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "tiff", "tif", "wdp"]);
+    const supportedExts = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "tiff", "tif", "wdp", "emf", "wmf"]);
     const skippedFormats: Record<string, number> = {};
     const mediaFiles = Object.keys(zip.files).filter(f => f.startsWith("ppt/media/"));
     for (const mf of mediaFiles) {
@@ -688,14 +689,25 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                 skippedFormats[ext] = (skippedFormats[ext] || 0) + 1;
                 continue;
             }
-            const data = await zip.file(mf)!.async("base64");
-            const mimeMap: Record<string, string> = {
-                png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
-                gif: "image/gif", svg: "image/svg+xml", bmp: "image/bmp",
-                webp: "image/webp", tiff: "image/tiff", tif: "image/tiff",
-                wdp: "image/vnd.ms-photo",
-            };
-            mediaCache.set(mf.replace("ppt/", ""), `data:${mimeMap[ext] || "image/png"};base64,${data}`);
+
+            if (ext === "emf" || ext === "wmf") {
+                const buffer = await zip.file(mf)!.async("arraybuffer");
+                const svgDataUrl = await convertMetafileToSvgDataUrl(buffer, ext as "emf"|"wmf");
+                if (svgDataUrl) {
+                    mediaCache.set(mf.replace("ppt/", ""), svgDataUrl);
+                } else {
+                    skippedFormats[ext] = (skippedFormats[ext] || 0) + 1;
+                }
+            } else {
+                const data = await zip.file(mf)!.async("base64");
+                const mimeMap: Record<string, string> = {
+                    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+                    gif: "image/gif", svg: "image/svg+xml", bmp: "image/bmp",
+                    webp: "image/webp", tiff: "image/tiff", tif: "image/tiff",
+                    wdp: "image/vnd.ms-photo",
+                };
+                mediaCache.set(mf.replace("ppt/", ""), `data:${mimeMap[ext] || "image/png"};base64,${data}`);
+            }
         } catch (_) { }
     }
     // Log skipped formats summary

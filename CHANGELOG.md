@@ -1,3 +1,7 @@
+## [0.6.0] - 2026-04-11
+- **EMF/WMF Vectors**: Added 100% client-side Pure JS engine (`emf-converter` + `canvas2svg`) to perfectly extract embedded EMF/WMF metafiles from PPTX files into infinitely scalable native SVG objects.
+
+
 ## [0.5.1] - 2026-04-10
 ### Fixed
 - Fixed Agile Encryption decryption (`AES-CBC` NoPadding fallback logic in Web Crypto API) to properly support password-protected PPTX files.
