@@ -6,12 +6,6 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Known Issues (discovered during testing with complex PPTX)
 
-#### P1 — Hidden layout/master elements rendered visibly
-- **Problem**: Shapes in Slide Layout with `cNvPr hidden="1"` are imported instead of being skipped
-- **Example**: "TRACKER", "Unit of measure" labels from slideLayout23 appear on Slide 2
-- **Root cause**: `parseSpTreeElements()` and `parseShapeElement()` do not check the `hidden` attribute on `cNvPr`
-- **Fix**: Add `if (cNvPr?.getAttribute("hidden") === "1") continue;` filter
-
 #### P2 — Template placeholder text from Layout/Master
 - **Problem**: Non-placeholder shapes in Slide Layout (Footnote, Source, AutoShape with "Title Unit of measure") are imported as visible content, but in PowerPoint they serve as template hints that are typically overridden or invisible
 - **Example**: "1 Сноска", "Источник: Анализ...", "Title Unit of measure" appear on Slide 2
@@ -27,24 +21,22 @@ All notable changes to this project will be documented in this file.
 - **Status**: Requires compiling `libemf2svg` (C library) to WebAssembly via Emscripten
 - **Workaround**: Users should manually add logos as PNG/SVG
 
-#### P5 — custGeom shapes with incorrect fill/opacity
-- **Problem**: Some custom geometry shapes from master/layout render with incorrect fill colors or missing transparency (gray artifacts on Slide 1 background)
-- **Root cause**: Master shapes may inherit fill from theme (`schemeClr`) which is not fully resolved
-- **Fix**: Implement theme color resolution chain (scheme → theme → layout → slide override)
-
-#### P6 — Compound vector letters broken (ТЕХНОДИНАМИКА)
-- **Problem**: Letters with holes (О, Д, А) are composed of 2+ custGeom shapes in a sub-group. Inner cutout shape renders as separate stroke, breaking the letter appearance
-- **Example**: "ТЕХНОДИНАМИКА" on Slide 1 — each letter is a `Полилиния: фигура` with `noFill` + stroke (`schemeClr bg1 lumMod 75%`) + glow (`#3F8DA6` 40%). Letters with holes are `grpSp` containing 2 shapes
-- **Root cause**: Sub-groups flatten each child into independent SVG shapes. The inner shape (cutout) should form a compound path with the outer shape using `fill-rule: evenodd` or should be combined into a single `<path>` element
-- **Fix**: When a group contains only custGeom shapes that are all noFill+stroke, combine their paths into a single SVG with compound path (M...Z M...Z) and apply `fill-rule: evenodd`
-
 ### 🗺️ Roadmap (next priorities)
 
-1. **v0.4.2** — Filter hidden elements & template placeholders (P1, P2, P3) + compound vector letters (P6)
-2. **v0.4.3** — Theme color resolution for master/layout shapes (P5)
-3. **v0.5.0** — EMF/WMF → SVG via WASM (P4)
-4. **v0.5.x** — Export improvements: custGeom round-trip, gradient export
-5. **v0.6.0** — Animation metadata preservation (slide transitions)
+1. **v0.5.0** — EMF/WMF → SVG via WASM (P4)
+2. **v0.6.0** — Filter template placeholders & dynamic enumerations (P2, P3)
+3. **v0.7.0** — Export improvements: custGeom round-trip, gradient export
+4. **v0.8.0** — Animation metadata preservation (slide transitions)
+
+---
+
+## [0.4.3] - 2026-04-10
+
+### Fixed
+- **Hidden elements (P1)** — Elements with `cNvPr hidden="1"` on layouts, masters, and slides are now correctly skipped during import.
+- **Theme Color Resolution (P5)** — master/layout/slide elements without explicit fills/strokes will now correctly fallback to the document `<p:style>` references (e.g., `schemeClr`).
+- **SVG Gradient Artifacts (P5)** — When parsing custom `SVG` output that resolves to a generic `Group` in Penpot, `solidFills` and `gradients` are now correctly propagated to all parsed child elements.
+- **Compound vector letters (P6)** — Addressed compound letters (e.g., "О", "Д", "А" containing nested subpaths) by processing `grpSp` and calculating `evenodd` `fill-rule` to subtract center holes.
 
 ---
 

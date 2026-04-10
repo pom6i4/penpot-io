@@ -1,7 +1,7 @@
 {
-    "name": "Penpot IO v0.4.1",
+    "name": "Penpot IO v0.4.3",
     "description": "Import & Export — PPTX, PDF with gradients, shadows, export to PPTX",
-    "code": "https://design.polden.studio/plugins/io/plugin.js",
+    "code": "https://design.polden.studio/plugins/io/plugin.js?v=0.4.3",
     "icon": "/plugins/io/icon.svg",
     "permissions": [
         "content:read",

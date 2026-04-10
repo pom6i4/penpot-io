@@ -836,8 +836,40 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
 
             const { x, y, w, h, rotation } = parseTransform(spPr);
             const shapeType = getShapeType(spPr);
-            const fillResult = parseFill(spPr, slideColors);
-            const { stroke, strokeWidth } = parseStroke(spPr, slideColors);
+            let fillResult = parseFill(spPr, slideColors);
+            let strokeProps = parseStroke(spPr, slideColors);
+            
+            // P5: Fallback to theme format <style> if no explicit fill or stroke is defined
+            const styleOuter = sp.querySelector("style");
+            if (styleOuter) {
+                if (!fillResult.fill && !fillResult.gradient && !fillResult.noFill && !fillResult.grpFill) {
+                    const fillRef = styleOuter.querySelector("fillRef");
+                    if (fillRef) {
+                        const idx = fillRef.getAttribute("idx");
+                        if (idx === "0" || idx === "000") {
+                            fillResult.noFill = true;
+                        } else {
+                            const sc = fillRef.querySelector("schemeClr, srgbClr");
+                            if (sc) {
+                                fillResult.fill = parseColor(sc, slideColors);
+                            }
+                        }
+                    }
+                }
+                
+                if (!strokeProps.stroke) {
+                    const lnRef = styleOuter.querySelector("lnRef");
+                    if (lnRef) {
+                        const sc = lnRef.querySelector("schemeClr, srgbClr");
+                        if (sc) {
+                            strokeProps.stroke = parseColor(sc, slideColors);
+                            strokeProps.strokeWidth = strokeProps.strokeWidth || 1;
+                        }
+                    }
+                }
+            }
+            
+            const { stroke, strokeWidth } = strokeProps;
             const shadow = parseShadow(spPr.querySelector("effectLst"), slideColors);
             const glow = parseGlow(spPr.querySelector("effectLst"), slideColors);
             const cornerRadius = getCornerRadius(spPr);
@@ -1473,6 +1505,10 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
             let picIdx = 0;
             for (const child of spTree.children) {
                 const tag = child.localName || child.tagName.replace(/.*:/, "");
+                
+                // Skip hidden elements on the slide
+                const nvCNvPr = child.querySelector("nvSpPr cNvPr, nvPicPr cNvPr, nvGrpSpPr cNvPr, nvGraphicFramePr cNvPr");
+                if (nvCNvPr?.getAttribute("hidden") === "1") continue;
 
                 if (tag === "sp") {
                     elements.push(...parseShapeElement(child));

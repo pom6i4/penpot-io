@@ -494,8 +494,9 @@ async function createElement(el: SlideElement, offsetX: number, offsetY: number,
                                 try {
                                     if (el.noFill) {
                                         child.fills = [] as any;
-                                    } else if (el.fill) {
-                                        child.fills = [{ fillColor: el.fill, fillOpacity: 1 }] as any;
+                                    } else if (el.fill || el.gradient) {
+                                        const fills = buildFills(el);
+                                        if (fills.length > 0) child.fills = fills as any;
                                     }
                                     if (el.stroke && el.strokeWidth) {
                                         child.strokes = [{
