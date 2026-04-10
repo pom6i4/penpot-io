@@ -991,10 +991,11 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
 
                         let finalTxt = textData.text;
                         const phType = sp.querySelector("nvSpPr ph")?.getAttribute("type");
-                        if (phType === "sldNum" || finalTxt.includes("‹#›")) {
-                            finalTxt = finalTxt.replace(/‹#›/g, (i + 1).toString());
+                        if (phType === "sldNum" || finalTxt.includes("‹#›") || finalTxt.includes("<#>")) {
+                            finalTxt = finalTxt.replace(/‹#›/g, (i + 1).toString())
+                                               .replace(/<#>/g, (i + 1).toString());
                             // If it's a slide number placeholder but the text extracted is empty or missing the literal, we force it.
-                            if (phType === "sldNum" && (finalTxt.trim() === "" || finalTxt === "‹#›")) {
+                            if (phType === "sldNum" && (finalTxt.trim() === "" || finalTxt === "‹#›" || finalTxt === "<#>")) {
                                 finalTxt = (i + 1).toString();
                             }
                         }
@@ -1363,6 +1364,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                 const TEMPLATE_NAME_PATTERNS = [
                     "Footnote", "Source", "On-page tracker", "Unit of measure",
                     "Slide Title", "Subtitle", "Date Placeholder", "Footer Placeholder",
+                    "Сноска", "Источник", "Трекер"
                 ];
                 const isTemplateName = TEMPLATE_NAME_PATTERNS.some(p =>
                     elName.toLowerCase().includes(p.toLowerCase())
@@ -1371,10 +1373,10 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
 
                 // Skip shapes with template text content ("Click to edit", "Образец", etc.)
                 const allText = Array.from(child.querySelectorAll("t"))
-                    .map(t => t.textContent || "").join(" ");
+                    .map(t => t.textContent || "").join("");
                 const TEMPLATE_TEXT_PATTERNS = [
                     "Click to edit", "Образец заголовка", "Образец текста",
-                    "‹#›", "Сноска", "Источник:",
+                    "‹#›", "<#>", "Сноска", "Источник:", "Источник"
                 ];
                 const isTemplateText = TEMPLATE_TEXT_PATTERNS.some(p => allText.includes(p));
                 if (isTemplateText) continue;

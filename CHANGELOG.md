@@ -6,16 +6,6 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Known Issues (discovered during testing with complex PPTX)
 
-#### P2 — Template placeholder text from Layout/Master
-- **Problem**: Non-placeholder shapes in Slide Layout (Footnote, Source, AutoShape with "Title Unit of measure") are imported as visible content, but in PowerPoint they serve as template hints that are typically overridden or invisible
-- **Example**: "1 Сноска", "Источник: Анализ...", "Title Unit of measure" appear on Slide 2
-- **Root cause**: These shapes have no `<p:ph>` placeholder tag but contain template text (e.g., "Click to edit Master title style", "Сноска") that PowerPoint hides by default
-- **Fix**: Filter layout shapes that contain known template patterns ("Click to edit", "Сноска", "Источник:") OR that have names matching common template naming conventions ("Footnote", "Source", "On-page tracker")
-
-#### P3 — Slide number placeholder text
-- **Problem**: `<p:ph type="sldNum">` renders as "‹#›" literal text instead of actual page number
-- **Fix**: Detect `sldNum` placeholder type and substitute with actual slide index
-
 #### P4 — EMF/WMF vector graphics not supported
 - **Problem**: Logos and vector graphics embedded as EMF/WMF (Windows Metafile) are skipped
 - **Status**: Requires compiling `libemf2svg` (C library) to WebAssembly via Emscripten
@@ -23,10 +13,17 @@ All notable changes to this project will be documented in this file.
 
 ### 🗺️ Roadmap (next priorities)
 
-1. **v0.5.0** — EMF/WMF → SVG via WASM (P4)
-2. **v0.6.0** — Filter template placeholders & dynamic enumerations (P2, P3)
-3. **v0.7.0** — Export improvements: custGeom round-trip, gradient export
-4. **v0.8.0** — Animation metadata preservation (slide transitions)
+1. **v0.6.0** — EMF/WMF → SVG via WASM (P4)
+2. **v0.7.0** — Export improvements: custGeom round-trip, gradient export
+3. **v0.8.0** — Animation metadata preservation (slide transitions)
+
+---
+
+## [0.5.0] - 2026-04-10
+
+### Fixed
+- **Template placeholders (P2)** — Enhanced detection and filtering of layout helper blocks ("Сноска", "Источник", dates). This fixes an issue where the text segments were split across elements by joining text nodes reliably before pattern matching.
+- **Slide numbers enumeration (P3)** — Dynamic substitution logic now robustly matches both `‹#›` and `<#>` XML permutations, reliably stripping the raw tags and inserting the corresponding slide index.
 
 ---
 
