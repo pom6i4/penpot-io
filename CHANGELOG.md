@@ -1,3 +1,27 @@
+## [0.7.2] - 2026-04-15
+### Fixed
+- **PDF re-parse crash (detached ArrayBuffer)**: Switching the "Import text as curves" toggle after initial load caused a fatal `Cannot perform 'Construct' on a detached ArrayBuffer` error. Root cause: pdf.js transfers the raw `ArrayBuffer` to its Web Worker thread (detaching the original). Fix: `parsePdf` now calls `buffer.slice(0)` to pass a copy to `getDocument()`, leaving the caller's `fileBuffer` intact for subsequent re-parses.
+
+## [0.7.1] - 2026-04-15
+### Fixed
+- **PDF worker setup**: Switched from `new URL(..., import.meta.url)` to Vite `?url` import for `pdfjs-dist/build/pdf.worker.min.mjs`. Worker is now bundled as a hashed static asset — fixes potential path resolution failures in production with `base: './'`.
+- **Text color extraction**: PDF text elements now read native color from `TextItem.color [R, G, B]` (pdf.js API) instead of hardcoded `#000000`. Colored text in PDFs is preserved correctly.
+- **Adaptive render scale**: Raster and Vector modes now cap scale at `min(2, 4096/maxDimension)` — prevents OOM on very large page formats (A0, architectural drawings).
+- **Vector mode scale consistency**: Vector Curves mode now uses the same adaptive scale formula as Raster mode (was hardcoded `scale: 1`).
+- **TypeScript**: Added `/// <reference types="vite/client" />` to `env.d.ts` for proper `?url` import typing.
+- **Code quality**: Added WORKAROUND comments on `canvas2svg` any-casts per project coding standards.
+
+
+### Added
+- **Complex Custom Geometry Export to PPTX (v0.7.0)**: Overhauled the PPTX export pipeline to support complex multi-path SVG geometries natively!
+- Replaced basic `extractSinglePath` extraction with robust `DOMParser`-based `extractAllPaths`.
+- Supports SVG primitive mapping (`<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polygon>`, `<polyline>`) directly into native PowerPoint continuous paths.
+- Developed a mathematical approximation utility to convert SVG `A/a` elliptical arcs into native PptxGenJS `<C>` Cubic Bezier sequences, allowing accurate translation of rounded borders, donut charts, and sophisticated vector shapes.
+
+## [0.6.1] - 2026-04-11
+### Added
+- **Text-to-Curves for PDF & AI**: Added a UI toggle option to intercept PDF vector rendering paths, compiling text natively to scalable raw string geometries instead of image-rasterized overlays using `canvas2svg`!
+
 ## [0.6.0] - 2026-04-11
 - **EMF/WMF Vectors**: Added 100% client-side Pure JS engine (`emf-converter` + `canvas2svg`) to perfectly extract embedded EMF/WMF metafiles from PPTX files into infinitely scalable native SVG objects.
 

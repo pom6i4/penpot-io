@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 declare module "canvas2svg" {
     class C2S {
         constructor(width: number, height: number, options?: any);

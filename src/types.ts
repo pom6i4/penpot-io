@@ -36,7 +36,49 @@ export interface ThemeMessage {
     theme: string;
 }
 
-export type PluginMessage = ImportMessage | ExportMessage | ResultMessage | ExportDataMessage | ThemeMessage;
+/** Message from UI → Plugin: start progressive import */
+export interface StartImportMessage {
+    kind: "startImport";
+    slideWidth?: number;
+    slideHeight?: number;
+    scale?: number;
+}
+
+/** Message from Plugin → UI: import ready */
+export interface ImportReadyMessage {
+    kind: "importReady";
+}
+
+/** Message from UI → Plugin: import single slide */
+export interface ImportSlideMessage {
+    kind: "importSlide";
+    slide: SlideData;
+    slideNum: number;
+    totalSlides: number;
+    options: ImportOptions;
+    offsetIndex?: number;
+}
+
+/** Message from Plugin → UI: single slide imported */
+export interface SlideImportedMessage {
+    kind: "slideImported";
+    slideNum: number;
+    totalSlides: number;
+    elementCount: number;
+    success: boolean;
+    error?: string;
+}
+
+export type PluginMessage =
+    | ImportMessage
+    | ExportMessage
+    | ResultMessage
+    | ExportDataMessage
+    | ThemeMessage
+    | StartImportMessage
+    | ImportReadyMessage
+    | ImportSlideMessage
+    | SlideImportedMessage;
 
 /** A parsed slide ready for Penpot */
 export interface SlideData {
@@ -176,4 +218,5 @@ export interface ImportOptions {
     layout: "horizontal" | "vertical" | "grid";
     createFrames: boolean;    // wrap each slide in a frame
     scale: number;            // 1.0 = original size
+    textAsCurves?: boolean;   // Convert Text to Paths (PDF)
 }

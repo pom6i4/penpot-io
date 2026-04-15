@@ -35,7 +35,7 @@ export async function convertMetafileToSvgDataUrl(
                 (this as any).__c2s = ctx;
                 return ctx as any;
             }
-            return origGetContext.apply(this, [type, ...args]);
+            return (origGetContext as any).apply(this, [type, ...args]);
         };
 
         // emf-converter calls exportCanvasToPngDataUrl, which calls toDataURL.
@@ -50,7 +50,7 @@ export async function convertMetafileToSvgDataUrl(
                 const b64 = btoa(unescape(encodeURIComponent(capturedSvg!)));
                 return `data:image/svg+xml;base64,${b64}`;
             }
-            return origToDataURL.apply(this, args);
+            return origToDataURL.apply(this, args as any);
         };
 
         // Run the conversion pipeline

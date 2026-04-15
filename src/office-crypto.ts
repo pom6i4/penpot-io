@@ -37,17 +37,17 @@ function uint32LEBytes(val: number): Uint8Array {
 }
 
 async function sha1(data: Uint8Array): Promise<Uint8Array> {
-    const hash = await crypto.subtle.digest("SHA-1", data);
+    const hash = await crypto.subtle.digest("SHA-1", data as any);
     return new Uint8Array(hash);
 }
 
 async function sha256(data: Uint8Array): Promise<Uint8Array> {
-    const hash = await crypto.subtle.digest("SHA-256", data);
+    const hash = await crypto.subtle.digest("SHA-256", data as any);
     return new Uint8Array(hash);
 }
 
 async function sha512(data: Uint8Array): Promise<Uint8Array> {
-    const hash = await crypto.subtle.digest("SHA-512", data);
+    const hash = await crypto.subtle.digest("SHA-512", data as any);
     return new Uint8Array(hash);
 }
 
@@ -69,11 +69,11 @@ function getHashSize(name: string): number {
 
 async function aesDecryptCBC(key: Uint8Array, iv: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
     const cryptoKey = await crypto.subtle.importKey(
-        "raw", key, { name: "AES-CBC" }, false, ["decrypt"],
+        "raw", key as any, { name: "AES-CBC" }, false, ["decrypt"],
     );
     try {
         const decrypted = await crypto.subtle.decrypt(
-            { name: "AES-CBC", iv }, cryptoKey, data,
+            { name: "AES-CBC", iv: iv as any }, cryptoKey, data as any,
         );
         return new Uint8Array(decrypted);
     } catch {
@@ -83,7 +83,7 @@ async function aesDecryptCBC(key: Uint8Array, iv: Uint8Array, data: Uint8Array):
 
 async function aesDecryptCBCNoPad(key: Uint8Array, iv: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
     const cryptoKey = await crypto.subtle.importKey(
-        "raw", key, { name: "AES-CBC" }, false, ["encrypt", "decrypt"],
+        "raw", key as any, { name: "AES-CBC" }, false, ["encrypt", "decrypt"],
     );
     
     // We need to append a dummy ciphertext block that decrypts to valid PKCS7 padding ([16, ..., 16]).
@@ -93,7 +93,7 @@ async function aesDecryptCBCNoPad(key: Uint8Array, iv: Uint8Array, data: Uint8Ar
     const dummyPlain = new Uint8Array(16);
     dummyPlain.fill(16);
     
-    const dummyEnc = await crypto.subtle.encrypt({ name: "AES-CBC", iv: lastBlock }, cryptoKey, dummyPlain);
+    const dummyEnc = await crypto.subtle.encrypt({ name: "AES-CBC", iv: lastBlock as any }, cryptoKey, dummyPlain as any);
     const dummyCipher = new Uint8Array(dummyEnc).slice(0, 16);
     
     const paddedCipher = new Uint8Array(data.length + 16);
@@ -102,7 +102,7 @@ async function aesDecryptCBCNoPad(key: Uint8Array, iv: Uint8Array, data: Uint8Ar
     
     try {
         const decrypted = await crypto.subtle.decrypt(
-            { name: "AES-CBC", iv }, cryptoKey, paddedCipher,
+            { name: "AES-CBC", iv: iv as any }, cryptoKey, paddedCipher as any,
         );
         return new Uint8Array(decrypted).slice(0, data.length);
     } catch (err) {

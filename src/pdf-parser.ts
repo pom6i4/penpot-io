@@ -6,27 +6,35 @@
  */
 
 import * as pdfjsLib from "pdfjs-dist";
+// WORKAROUND: Vite ?url import ensures the worker file is bundled as a static
+// asset with a hashed path, preventing path resolution issues in production
+// when base is './'. This is the recommended pattern for pdfjs-dist 5.x + Vite.
+// See: https://vitejs.dev/guide/assets#importing-asset-as-url
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { SlideData, SlideElement, TextElement, ImageElement } from "./types";
+import C2S from "canvas2svg";
 
-// Set up pdf.js worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-    "pdfjs-dist/build/pdf.worker.min.mjs",
-    import.meta.url,
-).toString();
+// Set up pdf.js worker using Vite-resolved static asset URL
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-/** Scale factor for rendering PDF pages to canvas */
-const RENDER_SCALE = 2; // 2x for crisp images
 
 /** Main parser: ArrayBuffer → SlideData[] */
 export async function parsePdf(
     buffer: ArrayBuffer,
     onProgress?: (msg: string) => void,
     password?: string,
+    textAsCurves?: boolean,
 ): Promise<SlideData[]> {
     const log = onProgress || (() => {});
 
     log("Loading PDF…");
-    const docParams: any = { data: buffer };
+    // IMPORTANT: pdf.js transfers the ArrayBuffer to its Web Worker, which detaches
+    // the original reference. We pass a *copy* so the caller (main.ts) can safely
+    // re-parse the same fileBuffer when the user toggles options (e.g. textAsCurves).
+    const docParams: any = {
+        data: buffer.slice(0),
+        disableFontFace: textAsCurves === true
+    };
     if (password) docParams.password = password;
 
     const pdf = await pdfjsLib.getDocument(docParams).promise;
@@ -47,76 +55,168 @@ export async function parsePdf(
 
         const elements: SlideElement[] = [];
 
-        // ─── Render page to canvas → image ────────────────────
+        // ─── Extract Editable Text (Raster mode) or Vector Curves (Experimental) ────────────
 
-        const renderViewport = page.getViewport({ scale: RENDER_SCALE });
-        const canvas = document.createElement("canvas");
-        canvas.width = renderViewport.width;
-        canvas.height = renderViewport.height;
-        const ctx = canvas.getContext("2d")!;
+        if (!textAsCurves) {
+            // ─── Raster Mode ────────────────────
+            // Cap scale at 2 to control memory; reduce for very large pages
+            const RASTER_SCALE = Math.min(2, 4096 / Math.max(pageW, pageH, 1));
+            const renderViewport = page.getViewport({ scale: RASTER_SCALE });
+            const canvas = document.createElement("canvas");
+            canvas.width = renderViewport.width;
+            canvas.height = renderViewport.height;
+            const ctx = canvas.getContext("2d")!;
 
-        await page.render({
-            canvasContext: ctx,
-            viewport: renderViewport,
-        }).promise;
+            await page.render({
+                canvasContext: ctx,
+                canvas: canvas,
+                viewport: renderViewport,
+            }).promise;
 
-        // Convert canvas to data URL
-        const dataUrl = canvas.toDataURL("image/png");
+            const dataUrl = canvas.toDataURL("image/png");
 
-        elements.push({
-            type: "image",
-            name: `Page ${i} render`,
-            x: 0,
-            y: 0,
-            width: pageW,
-            height: pageH,
-            dataUrl,
-            mimeType: "image/png",
-        } as ImageElement);
+            elements.push({
+                type: "image",
+                name: `Page ${i} render`,
+                x: 0,
+                y: 0,
+                width: pageW,
+                height: pageH,
+                dataUrl,
+                mimeType: "image/png",
+            } as ImageElement);
 
-        // ─── Extract text content with positions ──────────────
+            try {
+                const textContent = await page.getTextContent();
+                let textIdx = 0;
 
-        try {
-            const textContent = await page.getTextContent();
-            let textIdx = 0;
+                for (const item of textContent.items) {
+                    if (!("str" in item) || !item.str.trim()) continue;
+                    textIdx++;
 
-            for (const item of textContent.items) {
-                // Skip items without str property (markers, etc.)
-                if (!("str" in item) || !item.str.trim()) continue;
-                textIdx++;
+                    const str = item.str;
+                    const tx = item.transform;
+                    const fontSize = Math.round(Math.abs(tx[3]) || 12);
+                    const x = Math.round(tx[4]);
+                    const y = Math.round(pageH - tx[5] - fontSize);
+                    const w = Math.round(item.width || str.length * fontSize * 0.6);
+                    const h = Math.round(fontSize * 1.4);
 
-                const str = item.str;
-                const tx = item.transform;
-                // transform is [scaleX, skewX, skewY, scaleY, offsetX, offsetY]
-                const fontSize = Math.round(Math.abs(tx[3]) || 12);
+                    if (w < 2 || h < 2) continue;
 
-                // PDF coordinate system: origin bottom-left, Y goes up
-                // Convert to top-left origin
-                const x = Math.round(tx[4]);
-                const y = Math.round(pageH - tx[5] - fontSize);
-                const w = Math.round(item.width || str.length * fontSize * 0.6);
-                const h = Math.round(fontSize * 1.4);
+                    // Extract native text color from pdf.js TextItem.color [R, G, B] (0-255)
+                    const colorArr = (item as any).color as [number, number, number] | undefined;
+                    const color = colorArr
+                        ? `#${colorArr[0].toString(16).padStart(2, "0")}${colorArr[1].toString(16).padStart(2, "0")}${colorArr[2].toString(16).padStart(2, "0")}`
+                        : "#000000";
 
-                // Skip if too small or out of bounds
-                if (w < 2 || h < 2) continue;
+                    let fontFamily: string | undefined = undefined;
+                    try {
+                        const fontObj = await new Promise<any>(resolve => {
+                            try {
+                                if (page.commonObjs.has(item.fontName)) page.commonObjs.get(item.fontName, resolve);
+                                else resolve(null);
+                            } catch (_) { resolve(null); }
+                        });
+                        if (fontObj) {
+                            let rawName = fontObj.name || fontObj.fallbackName || fontObj.loadedName;
+                            if (rawName && typeof rawName === "string") {
+                                if (rawName.includes('+')) rawName = rawName.split('+')[1];
+                                fontFamily = rawName.replace(/MT$/, ' MT').replace(/PSMT$/, ' MT').replace(/-(Bold|Italic|Regular|Oblique)/ig, '');
+                            }
+                        }
+                    } catch (_) {}
+
+                    elements.push({
+                        type: "text",
+                        name: `Text ${textIdx}`,
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                        text: str,
+                        fontSize,
+                        fontWeight: "400",
+                        fontFamily,
+                        color,
+                        align: "left",
+                    } as TextElement);
+                }
+            } catch (err) {
+                console.warn(`[penpot-io] Editable text extraction failed for page ${i}:`, err);
+            }
+            
+            canvas.width = 0;
+            canvas.height = 0;
+        } else {
+            // ─── Experimental Vector Curves Mode ────────────────────
+            // Uses canvas2svg to capture drawing calls as SVG paths
+            const VECTOR_SCALE = Math.min(2, 4096 / Math.max(pageW, pageH, 1));
+            const renderViewport = page.getViewport({ scale: VECTOR_SCALE });
+            const ctx = new C2S(renderViewport.width, renderViewport.height);
+
+            // WORKAROUND: canvas2svg v1.x doesn't implement the full CanvasRenderingContext2D
+            // interface that pdf.js expects. We attach a synthetic canvas descriptor so pdf.js
+            // doesn't throw when accessing ctx.canvas. No native API exists for this in C2S v1.
+            // Track: https://github.com/gliffy/canvas2svg/issues — Remove if C2S adds full typings.
+            (ctx as any).canvas = { width: renderViewport.width, height: renderViewport.height };
+
+            try {
+                // Map internal font codes (g_d0_f1) to actual font names to enforce correctly in C2S paths
+                const fontMap = new Map<string, string>();
+                try {
+                    const textContent = await page.getTextContent();
+                    for (const item of textContent.items) {
+                        if (item.fontName && !fontMap.has(item.fontName)) {
+                            const fontObj = await new Promise<any>(resolve => {
+                                try {
+                                    if (page.commonObjs.has(item.fontName)) page.commonObjs.get(item.fontName, resolve);
+                                    else resolve(null);
+                                } catch (_) { resolve(null); }
+                            });
+                            if (fontObj) {
+                                let rawName = fontObj.name || fontObj.fallbackName || fontObj.loadedName;
+                                if (rawName && typeof rawName === "string") {
+                                    if (rawName.includes('+')) rawName = rawName.split('+')[1];
+                                    rawName = rawName.replace(/MT$/, ' MT').replace(/PSMT$/, ' MT').replace(/-(Bold|Italic|Regular|Oblique)/ig, '');
+                                    fontMap.set(item.fontName, rawName);
+                                }
+                            }
+                        }
+                    }
+                } catch (_) {}
+
+                await page.render({
+                    // WORKAROUND: same C2S interface mismatch — cast to any required
+                    canvasContext: ctx as any,
+                    canvas: (ctx as any).canvas,
+                    viewport: renderViewport,
+                }).promise;
+
+                let svgString = ctx.getSerializedSvg(true);
+
+                if (fontMap.size > 0) {
+                    svgString = svgString.replace(/font-family="([^"]+)"/g, (match, p1) => {
+                        const key = p1.split(',')[0].trim().replace(/['"]/g, '');
+                        if (fontMap.has(key)) {
+                            return `font-family="${fontMap.get(key)}"`;
+                        }
+                        return match;
+                    });
+                }
 
                 elements.push({
-                    type: "text",
-                    name: `Text ${textIdx}`,
-                    x,
-                    y,
-                    width: w,
-                    height: h,
-                    text: str,
-                    fontSize,
-                    fontWeight: "400",
-                    color: "#000000",
-                    align: "left",
-                } as TextElement);
+                    type: "shape",
+                    name: `Page ${i} Vector Curves`,
+                    x: 0,
+                    y: 0,
+                    width: pageW,
+                    height: pageH,
+                    svg: svgString,
+                } as any);
+            } catch (err) {
+                console.warn(`[penpot-io] Vector curves extraction failed for page ${i}:`, err);
             }
-        } catch (_) {
-            // Text extraction can fail on some PDFs — OK, we still have the rendered image
-            console.warn(`[penpot-io] Text extraction failed for page ${i}`);
         }
 
         slides.push({
@@ -126,10 +226,6 @@ export async function parsePdf(
             elements,
             background: "#FFFFFF",
         });
-
-        // Clean up
-        canvas.width = 0;
-        canvas.height = 0;
     }
 
     log(`Done: ${slides.length} pages, ${slides.reduce((s, sl) => s + sl.elements.length, 0)} elements`);

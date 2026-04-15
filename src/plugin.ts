@@ -45,7 +45,7 @@ penpot.ui.onMessage<PluginMessage>((message) => {
         // Import a SINGLE slide — called repeatedly by UI one-at-a-time
         const { slide, slideNum, totalSlides, options, offsetIndex } = message as any;
         let undoBlockId: symbol | undefined;
-        try { undoBlockId = penpot.history.undoBlockBegin(); } catch (_) { }
+        try { undoBlockId = penpot.history.undoBlockBegin() as unknown as symbol; } catch (_) { }
 
         (async () => {
             try {
@@ -440,8 +440,10 @@ async function createElement(el: SlideElement, offsetX: number, offsetY: number,
                 const shape = penpot.createShapeFromSvg(el.svg);
                 if (shape) {
                     shape.name = el.name;
-                    shape.x = x;
-                    shape.y = y;
+                    // createShapeFromSvg returns a shape (or group) with intrinsic top-left coordinates.
+                    // To accurately place the SVG page context, we MUST preserve this intrinsic offset!
+                    shape.x = x + (shape.x || 0);
+                    shape.y = y + (shape.y || 0);
                     if (el.rotation) shape.rotation = el.rotation;
 
                     // Override Penpot's SVG-inferred fills/strokes

@@ -1,7 +1,7 @@
 {
-    "name": "Penpot IO v0.6.0",
+    "name": "Penpot IO v0.7.2",
     "description": "High-fidelity import for PPTX, PDF, and SVG, with gradients, shadows, export to PPTX",
-    "code": "https://design.polden.studio/plugins/io/plugin.js?v=0.6.0",
+    "code": "https://design.polden.studio/plugins/io/plugin.js?v=0.7.2",
     "icon": "/plugins/io/icon.svg",
     "permissions": [
         "content:read",

@@ -3,7 +3,7 @@
 > Import PowerPoint & PDF into Penpot. Export Penpot boards to PowerPoint. All client-side.
 
 ![License](https://img.shields.io/badge/license-MIT-blue)
-![Version](https://img.shields.io/badge/version-0.4.1-green)
+![Version](https://img.shields.io/badge/version-0.7.1-green)
 ![Penpot](https://img.shields.io/badge/Penpot-plugin-teal)
 
 ## Features
@@ -24,8 +24,9 @@
   - Color modifiers: lumMod, lumOff, tint, shade, satMod, alpha
   - Group fill: grpFill inheritance from parent
 - **PDF** — rendered via pdf.js
-  - High-quality page rendering (2x scale)
-  - Text extraction with position mapping
+  - High-quality page rendering (adaptive scale, up to 2x)
+  - Text extraction with position and color mapping
+  - Text-as-Curves mode (vector SVG paths via canvas2svg)
 - **Password-protected files** — both PPTX and PDF
   - PPTX: ECMA-376 Standard & Agile Encryption (Web Crypto API)
   - PDF: native pdf.js password support
@@ -131,14 +132,15 @@ All elements are standard Penpot objects — move, resize, recolor, export.
 
 ```
 src/
-├── plugin.ts         # Penpot sandbox — shape creation, board export
-├── main.ts           # UI — file handling, tabs, password flow
-├── pptx-parser.ts    # PPTX parser (JSZip + XML DOM → SlideData)
-├── export-pptx.ts    # PPTX generator (PptxGenJS)
-├── pdf-parser.ts     # PDF parser (pdf.js)
-├── crypto.ts         # ECMA-376 decryption (cfb + Web Crypto)
-├── types.ts          # TypeScript interfaces
-└── ui.css            # Styles (dark/light theme)
+├── plugin.ts          # Penpot sandbox — shape creation, board export
+├── main.ts            # UI — file handling, tabs, password flow
+├── pptx-parser.ts     # PPTX parser (JSZip + XML DOM → SlideData)
+├── pptx-exporter.ts   # PPTX generator (PptxGenJS)
+├── pdf-parser.ts      # PDF parser (pdf.js, ?url worker, adaptive scale)
+├── office-crypto.ts   # ECMA-376 decryption (cfb + Web Crypto)
+├── emf-parser.ts      # EMF/WMF → SVG via emf-converter + canvas2svg
+├── types.ts           # TypeScript interfaces
+└── ui.css             # Styles (dark/light theme)
 ```
 
 See [doc/architecture.md](doc/architecture.md) for detailed data flow and design decisions.

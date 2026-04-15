@@ -8,13 +8,14 @@ Penpot IO is a Penpot plugin for importing PPTX (PowerPoint) and PDF files and e
 
 ```
 src/
-├── plugin.ts         # Penpot plugin API bridge (creates Penpot shapes)
-├── pptx-parser.ts    # PPTX → SlideData parser (extracts shapes, text, images)
-├── pdf-parser.ts     # PDF → SlideData parser (pdf.js)
-├── crypto.ts         # ECMA-376 decryption (password-protected PPTX)
-├── export-pptx.ts    # Penpot → PPTX export (PptxGenJS)
-├── types.ts          # TypeScript interfaces (SlideData, elements, effects)
-└── main.ts           # UI entry point (tabs, dropzone, options)
+├── plugin.ts          # Penpot plugin API bridge (creates Penpot shapes)
+├── pptx-parser.ts     # PPTX → SlideData parser (extracts shapes, text, images)
+├── pptx-exporter.ts   # Penpot → PPTX export (PptxGenJS)
+├── pdf-parser.ts      # PDF → SlideData parser (pdf.js, ?url worker, adaptive scale)
+├── office-crypto.ts   # ECMA-376 decryption (password-protected PPTX)
+├── emf-parser.ts      # EMF/WMF → SVG (emf-converter + canvas2svg)
+├── types.ts           # TypeScript interfaces (SlideData, elements, effects)
+└── main.ts            # UI entry point (tabs, dropzone, options)
 ```
 
 ## Data Flow
@@ -108,9 +109,52 @@ Child shape position = grpPos + (childPos - chOff) × (grpSize / chSize)
 - ✅ Layout/Master: decorative non-placeholder shapes
 - ✅ Color modifiers: lumMod, lumOff, tint, shade, satMod
 - ✅ Password-protected files (ECMA-376 Standard & Agile)
-- ⚠️ EMF/WMF: skipped (no browser parser)
+- ✅ EMF/WMF: parsed via Pure JS shim to SVG data URLs
 - ⚠️ think-cell data: skipped
 
 ### Export (Penpot → PPTX)
 - ✅ Shapes, text, images, lines, groups
 - ✅ Shadows, fills, strokes, rounded corners
+
+## PDF Parser Design
+
+### Worker Setup
+pdf.js is configured via Vite `?url` import so the worker is bundled as a hashed static asset — prevents path resolution failures in production with `base: './'`:
+```typescript
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+```
+
+### Two Rendering Modes
+
+| Mode | Trigger | Output | Use case |
+|------|---------|--------|----------|
+| **Raster** | `textAsCurves = false` | PNG image + editable text elements | General PDFs |
+| **Vector Curves** | `textAsCurves = true` (experimental) | SVG paths via canvas2svg | Font-heavy designs |
+
+### Adaptive Scale
+Both modes use `min(2, 4096 / maxDimension)` to prevent OOM on large formats (A0, architectural drawings) while maintaining 2x quality on standard sizes.
+
+### Text Color Extraction
+Text color is read from pdf.js native `TextItem.color [R, G, B]` (0–255). Falls back to `#000000` if not available.
+
+## Future Vector Formats Strategy
+
+To make the plugin more universal while adhering to the **client-side only** architecture, the following vector formats have been categorized by implementation feasibility:
+
+### 🟢 Native / Simple Formats
+These formats have standard parsing libraries available for JavaScript, or their structure maps easily to SVG/Canvas.
+- **SVG**: Native support in all design tools.
+- **PPTX**: Supported (Current). Easy XML structure (`pptx-parser`).
+- **Sketch**: ZIP archive of JSON. Very straightforward to parse natively if needed.
+- **PDF & AI**: Supported (Current). Through `pdf.js`'s experimental `SVGGraphics` compiler, these files are translated into full raw vector paths (SVG) running fully client-side. Since Adobe Illustrator (`.ai`) files contain an embedded PDF stream when saved with "PDF Compatibility", they can also be fully parsed as vectors without Acrobat or Illustrator installed.
+
+### 🟡 Feasible but Complex (Requires WASM or heavy libraries)
+- **DXF**: 2D standard. Feasible using `dxf-parser`. Maps well to paths.
+- **DWG**: Proprietary binary format. Requires compiling `libredwg` to WebAssembly (`libredwg-web`). High bundle size cost, but technically runs in-browser.
+- **Figma (.fig)**: Custom binary "Kiwi" schema limit extraction. The only stable route is using the exact Figma REST API (which requires an auth token) to fetch the JSON tree.
+
+### 🔴 Impossible Client-Side (Requires Backend)
+- **CorelDRAW (.cdr)**: Heavily proprietary. No solid JS library exists. Only `libcdr` (C++) works, making it impossible pure client-side without spinning up a heavy WASM converter or backend service.
+- **ArchiCAD (.pln)**: Proprietary 3D BIM database format. Cannot be parsed by simple vector parsers. Often requires full ArchiCAD API or server-side conversion to DXF first.
+- **AI (without PDF Compat)**: Raw `.ai` files are proprietary binary blobs completely different from standard PDF. Parsing them directly in pure JS is impossible without reverse-engineering Adobe format undocumented schema.

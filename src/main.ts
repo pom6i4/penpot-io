@@ -46,6 +46,7 @@ let fileBuffer: ArrayBuffer | null = null;
 let fileName = "";
 let fileExt = "";
 let needsPassword: "ole2" | "pdf" | null = null;
+let lastParsedAsCurves = false;
 
 // ─── DOM Elements ─────────────────────────────────────────
 
@@ -168,7 +169,7 @@ async function tryUnlock() {
             const cleanBuffer = decrypted.buffer.slice(
                 decrypted.byteOffset,
                 decrypted.byteOffset + decrypted.byteLength,
-            );
+            ) as ArrayBuffer;
             const pptxResult = await parsePptx(cleanBuffer, (msg) => {
                 progressText.textContent = msg;
             });
@@ -176,9 +177,11 @@ async function tryUnlock() {
             detectedFonts = pptxResult.fonts;
         } else if (needsPassword === "pdf") {
             showProgress("Decrypting PDF…", 20);
+            const checkCurves = document.getElementById("opt-curves") as HTMLInputElement;
+            lastParsedAsCurves = checkCurves ? checkCurves.checked : false;
             parsedSlides = await parsePdf(fileBuffer, (msg) => {
                 progressText.textContent = msg;
-            }, password);
+            }, password, lastParsedAsCurves);
         }
 
         needsPassword = null;
@@ -202,8 +205,8 @@ async function tryUnlock() {
 
 async function processFile(file: File) {
     fileExt = file.name.toLowerCase().split(".").pop() || "";
-    if (!["pptx", "pdf"].includes(fileExt)) {
-        showStatus("Supported formats: .pptx, .pdf", "error");
+    if (!["pptx", "pdf", "ai"].includes(fileExt)) {
+        showStatus("Supported formats: .pptx, .pdf, .ai", "error");
         return;
     }
 
@@ -240,9 +243,18 @@ async function processFile(file: File) {
             const pptxResult = await parsePptx(fileBuffer, (msg) => { progressText.textContent = msg; });
             parsedSlides = pptxResult.slides;
             detectedFonts = pptxResult.fonts;
-        } else if (fileExt === "pdf") {
-            showProgress("Parsing PDF…", 30);
-            parsedSlides = await parsePdf(fileBuffer, (msg) => { progressText.textContent = msg; });
+        } else if (fileExt === "pdf" || fileExt === "ai") {
+            showProgress(fileExt === "ai" ? "Checking AI compatibility…" : "Parsing PDF…", 30);
+            try {
+                const checkCurves = document.getElementById("opt-curves") as HTMLInputElement;
+                lastParsedAsCurves = checkCurves ? checkCurves.checked : false;
+                parsedSlides = await parsePdf(fileBuffer, (msg) => { progressText.textContent = msg; }, undefined, lastParsedAsCurves);
+            } catch (pdfErr: any) {
+                if (fileExt === "ai" && pdfErr?.name !== "PasswordException" && !pdfErr?.message?.includes("password")) {
+                    throw new Error("AI_NO_PDF");
+                }
+                throw pdfErr;
+            }
         }
 
         showProgress("Done!", 100);
@@ -250,7 +262,9 @@ async function processFile(file: File) {
         showFileResult();
     } catch (err: any) {
         hideProgress();
-        if (err?.name === "PasswordException" || err?.message?.includes("password")) {
+        if (err?.message === "AI_NO_PDF") {
+            showStatus("⛔ Вы забыли включить галочку «Create PDF Compatible File» при сохранении в Illustrator.", "error");
+        } else if (err?.name === "PasswordException" || err?.message?.includes("password")) {
             needsPassword = "pdf";
             showPasswordSection();
             dropzone.style.display = "none";
@@ -286,6 +300,11 @@ function showFileResult() {
         fontWarning.style.display = "block";
     } else if (fontWarning) {
         fontWarning.style.display = "none";
+    }
+
+    const rowCurves = document.getElementById("row-opt-curves");
+    if (rowCurves) {
+        rowCurves.style.display = (fileExt === "pdf" || fileExt === "ai") ? "flex" : "none";
     }
 
     renderSlidesPreview();
@@ -399,18 +418,49 @@ function setImporting(active: boolean) {
     btnImport.disabled = active;
 }
 
-btnImport.addEventListener("click", () => {
+btnImport.addEventListener("click", async () => {
     if (parsedSlides.length === 0) return;
+
+    const checkCurves = document.getElementById("opt-curves") as HTMLInputElement;
+    const textAsCurves = checkCurves ? checkCurves.checked : false;
+
+    // Check if the user toggled the curves option, we need to re-parse.
+    if ((fileExt === "pdf" || fileExt === "ai") && textAsCurves !== lastParsedAsCurves) {
+        setImporting(true);
+        showStatus("Re-parsing PDF logic...", "info");
+        showProgress("Switching text mode…", 10);
+        try {
+            parsedSlides = await parsePdf(
+                fileBuffer!, 
+                (msg) => { progressText.textContent = msg; }, 
+                needsPassword === "pdf" ? passwordInput.value : undefined, 
+                textAsCurves
+            );
+            lastParsedAsCurves = textAsCurves;
+            showProgress("Done!", 100);
+            setTimeout(() => hideProgress(), 500);
+            renderSlidesPreview(); // update slide preview elements
+        } catch (err: any) {
+            showStatus(`Error re-parsing: ${err.message || String(err)}`, "error");
+            setImporting(false);
+            hideProgress();
+            return;
+        }
+    }
 
     const selected = getSelectedSlideIndices();
     const slidesToImport = parsedSlides.filter(s => selected.has(s.index));
-    if (slidesToImport.length === 0) return;
+    if (slidesToImport.length === 0) {
+        setImporting(false);
+        return;
+    }
 
     const options: ImportOptions = {
         layout: selectLayout.value as ImportOptions["layout"],
         slideSpacing: parseInt(inputSpacing.value, 10) || 100,
         scale: parseFloat(inputScale.value) || 1.0,
         createFrames: checkFrames.checked,
+        textAsCurves
     };
 
     // Start sequential import — first capture viewport origin

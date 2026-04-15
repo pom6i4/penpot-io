@@ -1324,7 +1324,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                     // Cell text
                     const txBody = tc.querySelector("txBody");
                     if (txBody) {
-                        const textData = extractText(txBody, usedFonts);
+                        const textData = extractText(txBody, slideColors, usedFonts);
                         if (textData.text.trim()) {
                             const pad = 4; // 4px padding
                             result.push({
@@ -1568,7 +1568,7 @@ export async function parsePptx(buffer: ArrayBuffer, onProgress?: (msg: string) 
                         const spPr = child.querySelector("spPr");
                         if (!spPr) continue;
                         const { x, y, w, h, rotation } = parseTransform(spPr);
-                        const shadow = parseShadow(spPr.querySelector("effectLst"));
+                        const shadow = parseShadow(spPr.querySelector("effectLst"), slideColors);
                         const blipFill = child.querySelector("blipFill blip");
                         if (!blipFill) continue;
                         const rEmbed = blipFill.getAttributeNS(
