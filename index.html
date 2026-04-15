@@ -134,10 +134,21 @@
                     <span class="val" id="val-scale">100%</span>
                 </div>
                 <div class="option-row">
+                    <label for="opt-board-size">Target Size</label>
+                    <select id="opt-board-size">
+                        <option value="original">Original Size</option>
+                        <option value="1920x1080">1920 &times; 1080 (16:9)</option>
+                        <option value="1280x720">1280 &times; 720 (16:9)</option>
+                        <option value="1024x768">1024 &times; 768 (4:3)</option>
+                        <option value="1080x1920">1080 &times; 1920 (9:16)</option>
+                    </select>
+                </div>
+                <div class="option-row">
                     <label>
                         <input type="checkbox" id="opt-frames" checked />
-                        Add backgrounds
+                        Create Boards
                     </label>
+                </div>
                 <div class="option-row" id="row-opt-curves" style="display:none">
                     <label>
                         <input type="checkbox" id="opt-curves" />

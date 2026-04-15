@@ -219,4 +219,5 @@ export interface ImportOptions {
     createFrames: boolean;    // wrap each slide in a frame
     scale: number;            // 1.0 = original size
     textAsCurves?: boolean;   // Convert Text to Paths (PDF)
+    boardSize?: string;       // "original" or "1920x1080" etc
 }

@@ -109,12 +109,31 @@ penpot.ui.onMessage<PluginMessage>((message) => {
 async function importSingleSlide(
     slide: SlideData,
     positionIndex: number,
-    options: { slideSpacing: number; layout: string; createFrames: boolean; scale: number }
+    options: { slideSpacing: number; layout: string; createFrames: boolean; scale: number; boardSize?: string }
 ): Promise<number> {
     const page = penpot.currentPage;
     if (!page) return 0;
 
     const s = options.scale;
+    let boardWidth = (slide.width || 960) * s;
+    let boardHeight = (slide.height || 540) * s;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (options.boardSize && options.boardSize !== "original") {
+        const parts = options.boardSize.split("x");
+        if (parts.length === 2) {
+            const bw = parseInt(parts[0], 10);
+            const bh = parseInt(parts[1], 10);
+            if (!isNaN(bw) && !isNaN(bh)) {
+                boardWidth = bw;
+                boardHeight = bh;
+                offsetX = (boardWidth - (slide.width || 960) * s) / 2;
+                offsetY = (boardHeight - (slide.height || 540) * s) / 2;
+            }
+        }
+    }
+
     // Use stored origin (fixed from startImport), fallback to viewport
     let startX = 0, startY = 0;
     if (importOrigin) {
@@ -123,21 +142,21 @@ async function importSingleSlide(
     } else {
         try {
             const vc = penpot.viewport.center;
-            startX = vc.x - (slide.width || 960) * s / 2;
-            startY = vc.y - (slide.height || 540) * s / 2;
+            startX = vc.x - boardWidth / 2;
+            startY = vc.y - boardHeight / 2;
         } catch (_) { }
     }
 
     let slideX = startX, slideY = startY;
     if (options.layout === "horizontal") {
-        slideX += positionIndex * (slide.width * s + options.slideSpacing);
+        slideX += positionIndex * (boardWidth + options.slideSpacing);
     } else if (options.layout === "vertical") {
-        slideY += positionIndex * (slide.height * s + options.slideSpacing);
+        slideY += positionIndex * (boardHeight + options.slideSpacing);
     } else {
         const col = positionIndex % 3;
         const row = Math.floor(positionIndex / 3);
-        slideX += col * (slide.width * s + options.slideSpacing);
-        slideY += row * (slide.height * s + options.slideSpacing);
+        slideX += col * (boardWidth + options.slideSpacing);
+        slideY += row * (boardHeight + options.slideSpacing);
     }
 
     console.log(`[penpot-io] Slide ${positionIndex + 1}: elements=${slide.elements.length}, images=${slide.elements.filter((e: any) => e.type === "image").length}`);
@@ -154,9 +173,9 @@ async function importSingleSlide(
                 const bgRect = penpot.createRectangle();
                 if (bgRect) {
                     bgRect.name = "Background";
-                    bgRect.x = slideX;
-                    bgRect.y = slideY;
-                    bgRect.resize(slide.width * s, slide.height * s);
+                    bgRect.x = slideX + offsetX;
+                    bgRect.y = slideY + offsetY;
+                    bgRect.resize((slide.width || 960) * s, (slide.height || 540) * s);
                     // Upload image and use as fill
                     try {
                         const imgData = await penpot.uploadMediaUrl("bg", slide.backgroundImage);
@@ -176,9 +195,9 @@ async function importSingleSlide(
                 const bgRect = penpot.createRectangle();
                 if (bgRect) {
                     bgRect.name = "Background";
-                    bgRect.x = slideX;
-                    bgRect.y = slideY;
-                    bgRect.resize(slide.width * s, slide.height * s);
+                    bgRect.x = slideX + offsetX;
+                    bgRect.y = slideY + offsetY;
+                    bgRect.resize((slide.width || 960) * s, (slide.height || 540) * s);
 
                     if (slide.backgroundGradient) {
                         const g = slide.backgroundGradient;
@@ -209,10 +228,10 @@ async function importSingleSlide(
         }
     }
 
-    // 2. Create all PPTX elements at absolute coordinates
+    // 2. Create all PPTX elements at absolute coordinates using offset
     for (const el of slide.elements) {
         try {
-            const created = await createElement(el, slideX, slideY, s);
+            const created = await createElement(el, slideX + offsetX, slideY + offsetY, s);
             if (created) {
                 const shapes = Array.isArray(created) ? created : [created];
                 for (const shape of shapes) {
@@ -225,15 +244,34 @@ async function importSingleSlide(
         }
     }
 
-    // 2. Group all slide elements together
+    // 3. Group or Board all slide elements together
     if (slideShapes.length > 0) {
-        try {
-            const slideGroup = penpot.group(slideShapes);
-            if (slideGroup) {
-                slideGroup.name = `Slide ${positionIndex + 1}`;
+        if (options.createFrames) {
+            try {
+                const board = penpot.createBoard();
+                if (board) {
+                    board.name = `Slide ${positionIndex + 1}`;
+                    board.x = slideX;
+                    board.y = slideY;
+                    board.resize(boardWidth, boardHeight);
+                    board.clipContent = true;
+                    // Append elements to board
+                    for (const shape of slideShapes) {
+                        board.appendChild(shape);
+                    }
+                }
+            } catch (err) {
+                console.warn(`[penpot-io] Board creation failed for slide ${positionIndex + 1}:`, err);
             }
-        } catch (err) {
-            console.warn(`[penpot-io] Group failed for slide ${positionIndex + 1}:`, err);
+        } else {
+            try {
+                const slideGroup = penpot.group(slideShapes);
+                if (slideGroup) {
+                    slideGroup.name = `Slide ${positionIndex + 1}`;
+                }
+            } catch (err) {
+                console.warn(`[penpot-io] Group failed for slide ${positionIndex + 1}:`, err);
+            }
         }
     }
 

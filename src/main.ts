@@ -65,6 +65,7 @@ const inputSpacing = document.getElementById("opt-spacing") as HTMLInputElement;
 const inputScale = document.getElementById("opt-scale") as HTMLInputElement;
 const scaleVal = document.getElementById("val-scale") as HTMLSpanElement;
 const checkFrames = document.getElementById("opt-frames") as HTMLInputElement;
+const selectBoardSize = document.getElementById("opt-board-size") as HTMLSelectElement;
 const btnImport = document.getElementById("btn-import") as HTMLButtonElement;
 const btnCancel = document.getElementById("btn-cancel") as HTMLButtonElement;
 const btnExport = document.getElementById("btn-export") as HTMLButtonElement;
@@ -460,7 +461,8 @@ btnImport.addEventListener("click", async () => {
         slideSpacing: parseInt(inputSpacing.value, 10) || 100,
         scale: parseFloat(inputScale.value) || 1.0,
         createFrames: checkFrames.checked,
-        textAsCurves
+        textAsCurves,
+        boardSize: selectBoardSize ? selectBoardSize.value : "original"
     };
 
     // Start sequential import — first capture viewport origin
@@ -572,6 +574,14 @@ async function handleExportData(msg: { slides: SlideData[]; fileName: string }) 
 inputScale.addEventListener("input", () => {
     scaleVal.textContent = `${Math.round(parseFloat(inputScale.value) * 100)}%`;
 });
+
+// ─── Frames toggle ────────────────────────────────────────
+
+const updateBoardSizeState = () => {
+    selectBoardSize.disabled = !checkFrames.checked;
+};
+checkFrames.addEventListener("change", updateBoardSizeState);
+updateBoardSizeState();
 
 // ─── Result handler ───────────────────────────────────────
 
