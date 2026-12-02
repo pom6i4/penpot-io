@@ -1,12 +1,13 @@
 {
     "name": "penpot-io",
-    "version": "0.7.2",
-    "description": "Import & Export plugin for Penpot — PPTX, PDF, SVG and more",
+    "version": "0.9.0",
+    "description": "Bidirectional PowerPoint (.pptx) & PDF (.pdf) import and export plugin for Penpot — 100% client-side",
     "type": "module",
     "scripts": {
+        "typecheck": "tsc --noEmit",
         "build:ui": "vite build",
         "build:plugin": "BUILD_TARGET=plugin vite build",
-        "build": "npm run build:ui && npm run build:plugin",
+        "build": "npm run build:ui && npm run build:plugin && node scripts/generate-manifest.mjs",
         "dev": "npm run build -- --watch",
         "preview": "vite preview --port 4402",
         "serve": "npm run build && cd dist && npx -y http-server -p 4402 --cors -c-1"
@@ -14,11 +15,9 @@
     "dependencies": {
         "@penpot/plugin-styles": "^1.4.1",
         "@penpot/plugin-types": "^1.4.1",
-        "@types/jsdom": "^28.0.1",
         "canvas2svg": "^1.0.16",
         "cfb": "^1.2.2",
-        "emf-converter": "^1.1.1",
-        "jsdom": "^29.0.2",
+        "emf-converter": "^2.0.0",
         "jszip": "^3.10.1",
         "pdfjs-dist": "^5.6.205",
         "pptxgenjs": "^4.0.1",
@@ -41,6 +40,7 @@
         "import",
         "export",
         "pptx",
+        "pdf",
         "powerpoint",
         "converter"
     ]

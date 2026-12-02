@@ -1,619 +1,837 @@
 /**
- * main.ts — UI logic for penpot-io plugin.
+ * main.ts — Native Penpot Design System UI controller for Penpot IO.
  *
- * Handles file drop/select, PPTX/PDF parsing, export to PPTX,
- * and communication with plugin sandbox.
- * Supports password-protected PPTX (ECMA-376) and PDF files.
+ * Bridges Penpot SES sandbox <-> iframe via postMessage for:
+ *  1) Export: Penpot boards (Current Page or All Pages) -> editable .pptx
+ *  2) Import: .pptx / .pdf -> native Penpot boards (progressive per-slide stream)
+ *  3) Native Light/Dark theme sync with Penpot (?theme= + themechange)
  */
 
+import "./ui.css";
+import { exportSlidesToPptx } from "./pptx-exporter";
 import { parsePptx } from "./pptx-parser";
 import { parsePdf } from "./pdf-parser";
-import { exportToPptx } from "./pptx-exporter";
-import { isOLE2, decryptOffice } from "./office-crypto";
-import type { SlideData, ImportOptions, PluginMessage } from "./types";
+import { decryptOffice, isOLE2 } from "./office-crypto";
+import type {
+  ExportFontPolicy,
+  ExportMode,
+  ExportOptions,
+  ExportPreflight,
+  ExportScope,
+  FontSubstitution,
+  FrameCandidate,
+  ImportOptions,
+  PluginMessage,
+  SlideData,
+  SlideSizePreset,
+  SortOrder,
+  UIMessage,
+} from "./types";
 
-// ─── Theme ────────────────────────────────────────────────
+// ─── Native Penpot Theme Sync ───────────────────────────────────────────────
 
-const urlParams = new URLSearchParams(window.location.search);
-const theme = urlParams.get("theme") || "dark";
-document.documentElement.setAttribute("data-theme", theme);
+function applyTheme(theme: string | null | undefined): void {
+  const normalized = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = normalized;
+}
 
-window.addEventListener("message", (event) => {
-    const msg = event.data as PluginMessage;
-    if (msg?.kind === "themechange") {
-        document.documentElement.setAttribute("data-theme", (msg as any).theme);
-    }
-    if (msg?.kind === "result") {
-        handleResult(msg as any);
-    }
-    if (msg?.kind === "slideImported") {
-        handleSlideImported(msg as any);
-    }
-    if (msg?.kind === "importReady") {
-        // Viewport origin captured — start sending slides
-        sendNextSlide();
-    }
-    if (msg?.kind === "exportData") {
-        handleExportData(msg as any);
-    }
-});
+const initialTheme = new URLSearchParams(window.location.search).get("theme");
+applyTheme(initialTheme);
 
-// ─── State ────────────────────────────────────────────────
+// ─── DOM Elements ───────────────────────────────────────────────────────────
 
-let parsedSlides: SlideData[] = [];
-let detectedFonts: string[] = [];
-let fileBuffer: ArrayBuffer | null = null;
-let fileName = "";
-let fileExt = "";
-let needsPassword: "ole2" | "pdf" | null = null;
-let lastParsedAsCurves = false;
+const pageMetaEl = document.getElementById("page-meta") as HTMLSpanElement;
+const btnRefresh = document.getElementById("btn-refresh") as HTMLButtonElement;
+const tabExportBtn = document.getElementById("tab-export") as HTMLButtonElement;
+const tabImportBtn = document.getElementById("tab-import") as HTMLButtonElement;
+const panelExportEl = document.getElementById("panel-export") as HTMLDivElement;
+const panelImportEl = document.getElementById("panel-import") as HTMLDivElement;
 
-// ─── DOM Elements ─────────────────────────────────────────
-
-const dropzone = document.getElementById("dropzone") as HTMLDivElement;
-const fileInput = document.getElementById("file-input") as HTMLInputElement;
-const fileInfo = document.getElementById("file-info") as HTMLDivElement;
-const fileNameEl = document.getElementById("file-name") as HTMLSpanElement;
-const fileSizeEl = document.getElementById("file-size") as HTMLSpanElement;
-const fileMetaEl = document.getElementById("file-meta") as HTMLSpanElement;
-const btnClear = document.getElementById("btn-clear") as HTMLButtonElement;
-const slidesPreview = document.getElementById("slides-preview") as HTMLDivElement;
-const slidesListEl = document.getElementById("slides-list") as HTMLDivElement;
-const optionsEl = document.getElementById("options") as HTMLDivElement;
-const selectLayout = document.getElementById("opt-layout") as HTMLSelectElement;
-const inputSpacing = document.getElementById("opt-spacing") as HTMLInputElement;
-const inputScale = document.getElementById("opt-scale") as HTMLInputElement;
-const scaleVal = document.getElementById("val-scale") as HTMLSpanElement;
-const checkFrames = document.getElementById("opt-frames") as HTMLInputElement;
-const selectBoardSize = document.getElementById("opt-board-size") as HTMLSelectElement;
-const btnImport = document.getElementById("btn-import") as HTMLButtonElement;
-const btnCancel = document.getElementById("btn-cancel") as HTMLButtonElement;
+// Export DOM
+const scopeCurrentBtn = document.getElementById("scope-current") as HTMLButtonElement;
+const scopeAllBtn = document.getElementById("scope-all") as HTMLButtonElement;
+const frameCounterEl = document.getElementById("frame-counter") as HTMLSpanElement;
+const framesListEl = document.getElementById("frames-list") as HTMLDivElement;
+const btnSelectAll = document.getElementById("btn-select-all") as HTMLButtonElement;
+const btnSelectNone = document.getElementById("btn-select-none") as HTMLButtonElement;
+const slideSizeEl = document.getElementById("slide-size") as HTMLSelectElement;
+const sortOrderEl = document.getElementById("sort-order") as HTMLSelectElement;
+const rasterScaleEl = document.getElementById("raster-scale") as HTMLSelectElement;
+const fileNameEl = document.getElementById("file-name") as HTMLInputElement;
+const exportPreflightEl = document.getElementById("export-preflight") as HTMLElement;
+const preflightBadgesEl = document.getElementById("preflight-badges") as HTMLSpanElement;
+const preflightFontsTextEl = document.getElementById("preflight-fonts-text") as HTMLDivElement;
+const fontPolicyRowEl = document.getElementById("font-policy-row") as HTMLDivElement;
+const fontPolicyEl = document.getElementById("font-policy") as HTMLSelectElement;
+const fallbackFontWrapEl = document.getElementById("fallback-font-wrap") as HTMLDivElement;
+const fallbackFontEl = document.getElementById("fallback-font") as HTMLSelectElement;
 const btnExport = document.getElementById("btn-export") as HTMLButtonElement;
-const statusEl = document.getElementById("status") as HTMLDivElement;
-const progressEl = document.getElementById("progress") as HTMLDivElement;
-const progressFill = document.getElementById("progress-fill") as HTMLDivElement;
-const progressText = document.getElementById("progress-text") as HTMLSpanElement;
-const passwordSection = document.getElementById("password-section") as HTMLDivElement;
-const passwordInput = document.getElementById("password-input") as HTMLInputElement;
+const modeCards = Array.from(
+  document.querySelectorAll<HTMLLabelElement>("#panel-export .mode-card")
+);
+
+// Import DOM
+const dropZoneEl = document.getElementById("drop-zone") as HTMLLabelElement;
+const importFileInput = document.getElementById("import-file-input") as HTMLInputElement;
+const btnClearFile = document.getElementById("btn-clear-file") as HTMLButtonElement;
+const fileSummaryEl = document.getElementById("file-summary") as HTMLDivElement;
+const fileSummaryNameEl = document.getElementById("file-summary-name") as HTMLDivElement;
+const fileSummaryMetaEl = document.getElementById("file-summary-meta") as HTMLDivElement;
+const passwordSectionEl = document.getElementById("password-section") as HTMLElement;
+const importPasswordEl = document.getElementById("import-password") as HTMLInputElement;
+const btnTogglePwd = document.getElementById("btn-toggle-pwd") as HTMLButtonElement;
 const btnUnlock = document.getElementById("btn-unlock") as HTMLButtonElement;
-const btnEye = document.getElementById("btn-eye") as HTMLButtonElement;
-const eyeOpen = document.getElementById("eye-open") as HTMLElement;
-const eyeClosed = document.getElementById("eye-closed") as HTMLElement;
+const pdfOptionsSectionEl = document.getElementById("pdf-options-section") as HTMLElement;
+const pdfModeCards = Array.from(
+  document.querySelectorAll<HTMLLabelElement>("#pdf-options-section .mode-card")
+);
+const pdfTextRowEl = document.getElementById("pdf-text-row") as HTMLLabelElement;
+const pdfOverlayTextEl = document.getElementById("pdf-overlay-text") as HTMLInputElement;
+const pdfBgRowEl = document.getElementById("pdf-bg-row") as HTMLLabelElement;
+const pdfWithBgEl = document.getElementById("pdf-with-bg") as HTMLInputElement;
+const importLayoutEl = document.getElementById("import-layout") as HTMLSelectElement;
+const importBoardSizeEl = document.getElementById("import-board-size") as HTMLSelectElement;
+const importSpacingEl = document.getElementById("import-spacing") as HTMLInputElement;
+const importScaleEl = document.getElementById("import-scale") as HTMLSelectElement;
+const fontNoticeEl = document.getElementById("font-notice") as HTMLElement;
+const importActionsEl = document.getElementById("import-actions") as HTMLDivElement;
+const btnImport = document.getElementById("btn-import") as HTMLButtonElement;
+const btnCancelImport = document.getElementById("btn-cancel-import") as HTMLButtonElement;
 
-// Password visibility toggle
-btnEye?.addEventListener("click", () => {
-    const isPassword = passwordInput.type === "password";
-    passwordInput.type = isPassword ? "text" : "password";
-    if (eyeOpen && eyeClosed) {
-        eyeOpen.style.display = isPassword ? "none" : "";
-        eyeClosed.style.display = isPassword ? "" : "none";
-    }
-    passwordInput.focus();
-});
+// Shared status DOM
+const statusBoxEl = document.getElementById("status-box") as HTMLElement;
+const statusTextEl = document.getElementById("status-text") as HTMLSpanElement;
+const statusPctEl = document.getElementById("status-pct") as HTMLSpanElement;
+const progressBarEl = document.getElementById("progress-bar") as HTMLDivElement;
 
-// ─── Tabs ─────────────────────────────────────────────────
+// ─── State ──────────────────────────────────────────────────────────────────
 
-const tabImport = document.getElementById("tab-import") as HTMLButtonElement;
-const tabExport = document.getElementById("tab-export") as HTMLButtonElement;
-const panelImport = document.getElementById("panel-import") as HTMLDivElement;
-const panelExport = document.getElementById("panel-export") as HTMLDivElement;
+let activeTab: "export" | "import" = "export";
+let exportScope: ExportScope = "currentPage";
+let frames: FrameCandidate[] = [];
+const selectedIds = new Set<string>();
+let userEditedFileName = false;
+let isBusy = false;
+let lastPreflight: ExportPreflight | undefined;
 
-tabImport?.addEventListener("click", () => {
-    tabImport.classList.add("active");
-    tabExport.classList.remove("active");
-    panelImport.classList.add("active");
-    panelExport.classList.remove("active");
-});
+// Import state
+let loadedFileName = "";
+let loadedFileExt: "pptx" | "pdf" | "" = "";
+let loadedFileBuffer: ArrayBuffer | null = null;
+let loadedPassword = "";
+let parsedSlides: SlideData[] = [];
+let pendingImportSlides: SlideData[] = [];
+let pendingImportOptions: ImportOptions | null = null;
+let importCursor = 0;
+let importedElementsTotal = 0;
+let importCancelled = false;
 
-tabExport?.addEventListener("click", () => {
-    tabExport.classList.add("active");
-    tabImport.classList.remove("active");
-    panelExport.classList.add("active");
-    panelImport.classList.remove("active");
-});
-
-// ─── Drop Zone ────────────────────────────────────────────
-
-dropzone.addEventListener("click", () => fileInput.click());
-
-dropzone.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    dropzone.classList.add("dragover");
-});
-
-dropzone.addEventListener("dragleave", () => {
-    dropzone.classList.remove("dragover");
-});
-
-dropzone.addEventListener("drop", (e) => {
-    e.preventDefault();
-    dropzone.classList.remove("dragover");
-    const file = e.dataTransfer?.files[0];
-    if (file) processFile(file);
-});
-
-fileInput.addEventListener("change", () => {
-    const file = fileInput.files?.[0];
-    if (file) processFile(file);
-});
-
-btnClear.addEventListener("click", clearFile);
-
-// ─── Password unlock ─────────────────────────────────────
-
-btnUnlock.addEventListener("click", () => tryUnlock());
-passwordInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") tryUnlock();
-});
-
-async function tryUnlock() {
-    const password = passwordInput.value;
-    if (!password || !fileBuffer) return;
-
-    hidePasswordSection();
-    showStatus("", "info");
-
-    try {
-        if (needsPassword === "ole2") {
-            showProgress("Decrypting… (large files may take a while)", 20);
-            console.log(`[Penpot IO] tryUnlock: password length=${password.length}`);
-            const decrypted = await decryptOffice(fileBuffer, password);
-
-            // Validate ZIP magic bytes (PK = 0x50 0x4B)
-            console.log(`[Penpot IO] Decrypted: length=${decrypted.length}, first4=[${decrypted[0]?.toString(16)}, ${decrypted[1]?.toString(16)}, ${decrypted[2]?.toString(16)}, ${decrypted[3]?.toString(16)}]`);
-            if (decrypted.length < 4 || decrypted[0] !== 0x50 || decrypted[1] !== 0x4B) {
-                throw new Error("Wrong password");
-            }
-
-            showProgress("Parsing PPTX…", 50);
-            // Use slice to get a clean ArrayBuffer (avoids byteOffset issues)
-            const cleanBuffer = decrypted.buffer.slice(
-                decrypted.byteOffset,
-                decrypted.byteOffset + decrypted.byteLength,
-            ) as ArrayBuffer;
-            const pptxResult = await parsePptx(cleanBuffer, (msg) => {
-                progressText.textContent = msg;
-            });
-            parsedSlides = pptxResult.slides;
-            detectedFonts = pptxResult.fonts;
-        } else if (needsPassword === "pdf") {
-            showProgress("Decrypting PDF…", 20);
-            const checkCurves = document.getElementById("opt-curves") as HTMLInputElement;
-            lastParsedAsCurves = checkCurves ? checkCurves.checked : false;
-            parsedSlides = await parsePdf(fileBuffer, (msg) => {
-                progressText.textContent = msg;
-            }, password, lastParsedAsCurves);
-        }
-
-        needsPassword = null;
-        showProgress("Done!", 100);
-        setTimeout(() => hideProgress(), 500);
-        showFileResult();
-    } catch (err: any) {
-        hideProgress();
-        const msg = err?.message || String(err);
-        console.error("[Penpot IO] Decrypt/parse error:", err);
-        if (msg.includes("Wrong password") || msg.includes("password")) {
-            showStatus("⛔ Wrong password. Try again.", "error");
-            showPasswordSection();
-        } else {
-            showStatus(`Parse error: ${msg}`, "error");
-        }
-    }
+function postToPlugin(msg: UIMessage): void {
+  parent.postMessage(msg, "*");
 }
 
-// ─── Process File ─────────────────────────────────────────
+// ─── Status & Preflight Helpers ─────────────────────────────────────────────
 
-async function processFile(file: File) {
-    fileExt = file.name.toLowerCase().split(".").pop() || "";
-    if (!["pptx", "pdf", "ai"].includes(fileExt)) {
-        showStatus("Supported formats: .pptx, .pdf, .ai", "error");
-        return;
-    }
+function setStatus(
+  text: string,
+  opts?: { pct?: number; state?: "normal" | "error" | "success" }
+): void {
+  statusBoxEl.classList.remove("hidden", "is-error", "is-success");
+  if (opts?.state === "error") statusBoxEl.classList.add("is-error");
+  if (opts?.state === "success") statusBoxEl.classList.add("is-success");
 
-    fileName = file.name;
-    needsPassword = null;
-    showStatus("", "info");
-    hidePasswordSection();
-    showProgress("Reading file…", 10);
-
-    try {
-        fileBuffer = await file.arrayBuffer();
-        const header = new Uint8Array(fileBuffer.slice(0, 8));
-
-        if (isOLE2(header)) {
-            hideProgress();
-            needsPassword = "ole2";
-            showPasswordSection();
-            dropzone.style.display = "none";
-            fileNameEl.textContent = file.name;
-            fileSizeEl.textContent = formatSize(file.size);
-            fileMetaEl.textContent = "🔒 encrypted";
-            fileInfo.classList.add("visible");
-            return;
-        }
-
-        if (fileExt === "pptx" && (header[0] !== 0x50 || header[1] !== 0x4B)) {
-            showStatus("⛔ Invalid file — not a valid PPTX.", "error");
-            hideProgress();
-            return;
-        }
-
-        if (fileExt === "pptx") {
-            showProgress("Parsing PPTX…", 30);
-            const pptxResult = await parsePptx(fileBuffer, (msg) => { progressText.textContent = msg; });
-            parsedSlides = pptxResult.slides;
-            detectedFonts = pptxResult.fonts;
-        } else if (fileExt === "pdf" || fileExt === "ai") {
-            showProgress(fileExt === "ai" ? "Checking AI compatibility…" : "Parsing PDF…", 30);
-            try {
-                const checkCurves = document.getElementById("opt-curves") as HTMLInputElement;
-                lastParsedAsCurves = checkCurves ? checkCurves.checked : false;
-                parsedSlides = await parsePdf(fileBuffer, (msg) => { progressText.textContent = msg; }, undefined, lastParsedAsCurves);
-            } catch (pdfErr: any) {
-                if (fileExt === "ai" && pdfErr?.name !== "PasswordException" && !pdfErr?.message?.includes("password")) {
-                    throw new Error("AI_NO_PDF");
-                }
-                throw pdfErr;
-            }
-        }
-
-        showProgress("Done!", 100);
-        setTimeout(() => hideProgress(), 500);
-        showFileResult();
-    } catch (err: any) {
-        hideProgress();
-        if (err?.message === "AI_NO_PDF") {
-            showStatus("⛔ Вы забыли включить галочку «Create PDF Compatible File» при сохранении в Illustrator.", "error");
-        } else if (err?.name === "PasswordException" || err?.message?.includes("password")) {
-            needsPassword = "pdf";
-            showPasswordSection();
-            dropzone.style.display = "none";
-            fileNameEl.textContent = file.name;
-            fileSizeEl.textContent = formatSize(file.size);
-            fileMetaEl.textContent = "🔒 encrypted";
-            fileInfo.classList.add("visible");
-        } else {
-            showStatus(`Parse error: ${err instanceof Error ? err.message : String(err)}`, "error");
-        }
-    }
+  statusTextEl.textContent = text;
+  if (typeof opts?.pct === "number") {
+    const clamped = Math.max(0, Math.min(100, Math.round(opts.pct)));
+    statusPctEl.textContent = `${clamped}%`;
+    progressBarEl.style.width = `${clamped}%`;
+  } else {
+    statusPctEl.textContent = "";
+  }
 }
 
-// ─── UI Helpers ───────────────────────────────────────────
-
-function showFileResult() {
-    const unitName = fileExt === "pdf" ? "pages" : "slides";
-    fileNameEl.textContent = fileName;
-    fileSizeEl.textContent = formatSize(fileBuffer?.byteLength || 0);
-    fileMetaEl.textContent = `${parsedSlides.length} ${unitName}, ${parsedSlides.reduce((s, sl) => s + sl.elements.length, 0)} elements`;
-    fileInfo.classList.add("visible");
-
-    // Show font warning if fonts detected
-    let fontWarning = document.getElementById("font-warning");
-    if (detectedFonts.length > 0 && fileExt === "pptx") {
-        if (!fontWarning) {
-            fontWarning = document.createElement("div");
-            fontWarning.id = "font-warning";
-            fontWarning.style.cssText = "margin:8px 0;padding:8px 12px;background:rgba(255,180,0,0.12);border:1px solid rgba(255,180,0,0.3);border-radius:8px;font-size:12px;color:#b89122;line-height:1.5;";
-            fileInfo.parentElement?.insertBefore(fontWarning, fileInfo.nextSibling);
-        }
-        fontWarning.innerHTML = `<strong>🔤 Fonts:</strong> ${detectedFonts.join(", ")}<br><span style="opacity:0.7">Install missing fonts in Penpot for accurate rendering</span>`;
-        fontWarning.style.display = "block";
-    } else if (fontWarning) {
-        fontWarning.style.display = "none";
-    }
-
-    const rowCurves = document.getElementById("row-opt-curves");
-    if (rowCurves) {
-        rowCurves.style.display = (fileExt === "pdf" || fileExt === "ai") ? "flex" : "none";
-    }
-
-    renderSlidesPreview();
-    optionsEl.classList.add("visible");
-    btnImport.disabled = false;
-    dropzone.style.display = "none";
+function hideStatus(): void {
+  statusBoxEl.classList.add("hidden");
 }
 
-function renderSlidesPreview() {
-    slidesListEl.innerHTML = "";
-    for (const slide of parsedSlides) {
-        const item = document.createElement("div");
-        item.className = "slide-item";
-        item.dataset.slideIndex = String(slide.index);
-        item.innerHTML = `
-            <input type="checkbox" class="slide-check" data-idx="${slide.index}" checked />
-            <span class="slide-num">${slide.index + 1}</span>
-            <span class="slide-info">${slide.width}×${slide.height}</span>
-            <span class="slide-elements">${slide.elements.length} el.</span>
-        `;
-        // Click row to toggle checkbox
-        item.addEventListener("click", (e) => {
-            if ((e.target as HTMLElement).classList.contains("slide-check")) return;
-            const cb = item.querySelector(".slide-check") as HTMLInputElement;
-            cb.checked = !cb.checked;
-            item.classList.toggle("unchecked", !cb.checked);
-            updateSelectedCount();
-        });
-        // Direct checkbox change
-        item.querySelector(".slide-check")!.addEventListener("change", (e) => {
-            item.classList.toggle("unchecked", !(e.target as HTMLInputElement).checked);
-            updateSelectedCount();
-        });
-        slidesListEl.appendChild(item);
-    }
-    slidesPreview.classList.add("visible");
+function renderExportPreflight(pf?: ExportPreflight): void {
+  lastPreflight = pf;
+  if (!pf || activeTab !== "export") {
+    exportPreflightEl.classList.add("hidden");
+    return;
+  }
+  const hasCustom = pf.customFonts.length > 0;
+  const badges: string[] = [];
+  if (pf.notesCount > 0) badges.push(`${pf.notesCount} notes`);
+  if (pf.maskCount > 0) badges.push(`${pf.maskCount} mask`);
+  if (pf.blurCount > 0) badges.push(`${pf.blurCount} blur`);
+  if (pf.ignoredCount > 0) badges.push(`${pf.ignoredCount} #ignore`);
 
-    // Select All / None
-    document.getElementById("btn-select-all")?.addEventListener("click", () => {
-        slidesListEl.querySelectorAll<HTMLInputElement>(".slide-check").forEach(cb => {
-            cb.checked = true;
-            cb.closest(".slide-item")?.classList.remove("unchecked");
-        });
-        updateSelectedCount();
+  if (!hasCustom && badges.length === 0) {
+    exportPreflightEl.classList.add("hidden");
+    return;
+  }
+
+  exportPreflightEl.classList.remove("hidden");
+  exportPreflightEl.classList.toggle("is-info", !hasCustom);
+  preflightBadgesEl.textContent = badges.join(" · ");
+
+  if (hasCustom) {
+    const shown = pf.customFonts.slice(0, 5).join(", ");
+    const more =
+      pf.customFonts.length > 5 ? ` (+${pf.customFonts.length - 5})` : "";
+    preflightFontsTextEl.textContent = `Non-system font${pf.customFonts.length > 1 ? "s" : ""} (${shown}${more}) may substitute in PowerPoint.`;
+    fontPolicyRowEl.classList.remove("hidden");
+  } else {
+    preflightFontsTextEl.textContent =
+      "All fonts are PowerPoint-safe system fonts.";
+    fontPolicyRowEl.classList.add("hidden");
+  }
+}
+
+function renderFontNotice(
+  subs: FontSubstitution[],
+  prefix = "Substituted unavailable fonts"
+): void {
+  if (!subs || subs.length === 0) {
+    fontNoticeEl.classList.add("hidden");
+    fontNoticeEl.textContent = "";
+    return;
+  }
+  const summary = subs
+    .slice(0, 6)
+    .map((s) => `${s.requested} → ${s.used}`)
+    .join(", ");
+  const extra = subs.length > 6 ? ` (+${subs.length - 6} more)` : "";
+  fontNoticeEl.textContent = `${prefix}: ${summary}${extra}`;
+  fontNoticeEl.classList.remove("hidden");
+}
+
+function collectSlideFonts(slides: SlideData[]): string[] {
+  const fams = new Set<string>();
+  const walk = (els: SlideData["elements"]) => {
+    for (const el of els) {
+      if (el.type === "text") {
+        if (el.fontFamily) fams.add(el.fontFamily);
+        if (el.runs) {
+          for (const r of el.runs) if (r.fontFamily) fams.add(r.fontFamily);
+        }
+      } else if (el.type === "group") {
+        walk(el.children);
+      }
+    }
+  };
+  for (const s of slides) walk(s.elements);
+  return Array.from(fams);
+}
+
+// ─── Tabs & Scope ───────────────────────────────────────────────────────────
+
+function setActiveTab(tab: "export" | "import"): void {
+  activeTab = tab;
+  const isExport = tab === "export";
+  tabExportBtn.classList.toggle("is-active", isExport);
+  tabExportBtn.setAttribute("aria-selected", String(isExport));
+  tabImportBtn.classList.toggle("is-active", !isExport);
+  tabImportBtn.setAttribute("aria-selected", String(!isExport));
+
+  panelExportEl.classList.toggle("hidden", !isExport);
+  panelImportEl.classList.toggle("hidden", isExport);
+  btnExport.classList.toggle("hidden", !isExport);
+  importActionsEl.classList.toggle("hidden", isExport);
+  if (!isBusy) hideStatus();
+  renderExportPreflight(lastPreflight);
+}
+
+function setExportScope(scope: ExportScope): void {
+  exportScope = scope;
+  scopeCurrentBtn.classList.toggle("is-active", scope === "currentPage");
+  scopeAllBtn.classList.toggle("is-active", scope === "allPages");
+  postToPlugin({ kind: "refreshFrames", scope });
+}
+
+tabExportBtn.addEventListener("click", () => {
+  if (!isBusy) setActiveTab("export");
+});
+tabImportBtn.addEventListener("click", () => {
+  if (!isBusy) setActiveTab("import");
+});
+scopeCurrentBtn.addEventListener("click", () => {
+  if (!isBusy) setExportScope("currentPage");
+});
+scopeAllBtn.addEventListener("click", () => {
+  if (!isBusy) setExportScope("allPages");
+});
+
+// ─── Export Controls & Frame List ───────────────────────────────────────────
+
+function getSelectedMode(): ExportMode {
+  const checked = document.querySelector<HTMLInputElement>(
+    'input[name="export-mode"]:checked'
+  );
+  return (checked?.value as ExportMode) || "hybrid";
+}
+
+function syncModeCards(): void {
+  const mode = getSelectedMode();
+  for (const card of modeCards) {
+    card.classList.toggle("is-active", card.dataset.mode === mode);
+  }
+}
+
+for (const card of modeCards) {
+  card.addEventListener("click", () => {
+    const input = card.querySelector("input");
+    if (input) input.checked = true;
+    syncModeCards();
+  });
+}
+
+fontPolicyEl.addEventListener("change", () => {
+  fallbackFontWrapEl.classList.toggle(
+    "hidden",
+    fontPolicyEl.value !== "substitute"
+  );
+});
+
+function sortCandidates(
+  list: FrameCandidate[],
+  order: SortOrder
+): FrameCandidate[] {
+  const copy = [...list];
+  if (order === "name") {
+    return copy.sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true })
+    );
+  }
+  if (order === "reading") {
+    return copy.sort((a, b) => {
+      if (exportScope === "allPages" && a.pageId !== b.pageId) return 0;
+      if (Math.abs(a.y - b.y) > 120) return a.y - b.y;
+      return a.x - b.x;
     });
-    document.getElementById("btn-select-none")?.addEventListener("click", () => {
-        slidesListEl.querySelectorAll<HTMLInputElement>(".slide-check").forEach(cb => {
-            cb.checked = false;
-            cb.closest(".slide-item")?.classList.add("unchecked");
-        });
-        updateSelectedCount();
+  }
+  return copy;
+}
+
+function updateExportButton(): void {
+  const count = selectedIds.size;
+  frameCounterEl.textContent = `${count}/${frames.length}`;
+  btnExport.disabled = isBusy || count === 0;
+  btnExport.textContent =
+    count > 0
+      ? `Export ${count} slide${count === 1 ? "" : "s"} (.pptx)`
+      : "Select boards to export";
+}
+
+function renderFramesList(): void {
+  const ordered = sortCandidates(frames, sortOrderEl.value as SortOrder);
+  framesListEl.innerHTML = "";
+
+  if (ordered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "No boards found on this page.";
+    framesListEl.appendChild(empty);
+    updateExportButton();
+    return;
+  }
+
+  let lastPageId = "";
+  for (const f of ordered) {
+    if (exportScope === "allPages" && f.pageId !== lastPageId) {
+      lastPageId = f.pageId;
+      const hdr = document.createElement("div");
+      hdr.className = "page-group-header";
+      hdr.textContent = f.pageName;
+      framesListEl.appendChild(hdr);
+    }
+
+    const row = document.createElement("label");
+    row.className = "frame-item";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = selectedIds.has(f.id);
+    cb.addEventListener("change", () => {
+      if (cb.checked) selectedIds.add(f.id);
+      else selectedIds.delete(f.id);
+      updateExportButton();
     });
-    updateSelectedCount();
+
+    const name = document.createElement("span");
+    name.className = "frame-name";
+    name.textContent = f.name;
+    name.title = f.name;
+
+    const dims = document.createElement("span");
+    dims.className = "frame-dims";
+    dims.textContent = `${f.width}×${f.height}`;
+
+    row.append(cb, name, dims);
+    framesListEl.appendChild(row);
+  }
+
+  updateExportButton();
 }
 
-function getSelectedSlideIndices(): Set<number> {
-    const indices = new Set<number>();
-    slidesListEl.querySelectorAll<HTMLInputElement>(".slide-check:checked").forEach(cb => {
-        indices.add(parseInt(cb.dataset.idx!, 10));
-    });
-    return indices;
+sortOrderEl.addEventListener("change", renderFramesList);
+fileNameEl.addEventListener("input", () => {
+  userEditedFileName = fileNameEl.value.trim().length > 0;
+});
+
+btnRefresh.addEventListener("click", () => {
+  if (!isBusy) postToPlugin({ kind: "refreshFrames", scope: exportScope });
+});
+
+btnSelectAll.addEventListener("click", () => {
+  if (isBusy) return;
+  for (const f of frames) selectedIds.add(f.id);
+  renderFramesList();
+});
+
+btnSelectNone.addEventListener("click", () => {
+  if (isBusy) return;
+  selectedIds.clear();
+  renderFramesList();
+});
+
+btnExport.addEventListener("click", () => {
+  if (isBusy || selectedIds.size === 0) return;
+  const orderedIds = sortCandidates(frames, sortOrderEl.value as SortOrder)
+    .filter((f) => selectedIds.has(f.id))
+    .map((f) => f.id);
+
+  isBusy = true;
+  updateExportButton();
+  setStatus(`Extracting ${orderedIds.length} board(s)…`, { pct: 10 });
+
+  const options: ExportOptions = {
+    frameIds: orderedIds,
+    mode: getSelectedMode(),
+    slideSize: slideSizeEl.value as SlideSizePreset,
+    sortOrder: sortOrderEl.value as SortOrder,
+    rasterScale: Number(rasterScaleEl.value) || 2,
+    fileName: fileNameEl.value.trim() || "presentation",
+    scope: exportScope,
+    fontPolicy: fontPolicyEl.value as ExportFontPolicy,
+    fallbackFont: fallbackFontEl.value || "Arial",
+  };
+  postToPlugin({ kind: "startExport", options });
+});
+
+// ─── Import Controls & File Parsing ─────────────────────────────────────────
+
+function getSelectedPdfMode(): "raster" | "vector" {
+  const checked = document.querySelector<HTMLInputElement>(
+    'input[name="pdf-mode"]:checked'
+  );
+  return checked?.value === "vector" ? "vector" : "raster";
 }
 
-function updateSelectedCount() {
-    const selected = getSelectedSlideIndices();
-    const totalEls = parsedSlides
-        .filter(s => selected.has(s.index))
-        .reduce((sum, s) => sum + s.elements.length, 0);
-    btnImport.disabled = selected.size === 0;
-    btnImport.textContent = selected.size === parsedSlides.length
-        ? `⬆ Import to Penpot`
-        : `⬆ Import ${selected.size}/${parsedSlides.length} slides`;
+function syncPdfModeCards(): void {
+  const mode = getSelectedPdfMode();
+  for (const card of pdfModeCards) {
+    card.classList.toggle("is-active", card.dataset.pdfMode === mode);
+  }
+  pdfTextRowEl.classList.toggle("hidden", mode !== "raster");
+  pdfBgRowEl.classList.toggle("hidden", mode !== "vector");
 }
 
-function clearFile() {
-    parsedSlides = [];
-    detectedFonts = [];
-    fileBuffer = null;
-    fileName = "";
-    fileExt = "";
-    needsPassword = null;
-    fileInput.value = "";
-    passwordInput.value = "";
-
-    fileInfo.classList.remove("visible");
-    slidesPreview.classList.remove("visible");
-    optionsEl.classList.remove("visible");
-    hidePasswordSection();
-    btnImport.disabled = true;
-    dropzone.style.display = "";
-    showStatus("", "info");
+for (const card of pdfModeCards) {
+  card.addEventListener("click", () => {
+    const input = card.querySelector("input");
+    if (input) input.checked = true;
+    syncPdfModeCards();
+    if (loadedFileBuffer && loadedFileExt === "pdf" && !isBusy) {
+      void parseLoadedFile(loadedPassword);
+    }
+  });
 }
 
-function showPasswordSection() {
-    passwordSection.classList.add("visible");
-    passwordInput.value = "";
-    passwordInput.focus();
+pdfOverlayTextEl.addEventListener("change", () => {
+  if (loadedFileBuffer && loadedFileExt === "pdf" && !isBusy) {
+    void parseLoadedFile(loadedPassword);
+  }
+});
+
+pdfWithBgEl.addEventListener("change", () => {
+  if (loadedFileBuffer && loadedFileExt === "pdf" && !isBusy) {
+    void parseLoadedFile(loadedPassword);
+  }
+});
+
+function updateImportButton(): void {
+  const count = parsedSlides.length;
+  btnImport.disabled = isBusy || count === 0;
+  btnCancelImport.classList.toggle("hidden", !isBusy);
+  if (count > 0) {
+    btnImport.textContent = `Import ${count} slide${count === 1 ? "" : "s"} to Penpot`;
+  } else {
+    btnImport.textContent = "Choose a .pptx or .pdf file";
+  }
 }
 
-function hidePasswordSection() {
-    passwordSection.classList.remove("visible");
+function resetImportFile(): void {
+  loadedFileName = "";
+  loadedFileExt = "";
+  loadedFileBuffer = null;
+  loadedPassword = "";
+  parsedSlides = [];
+  importFileInput.value = "";
+  importPasswordEl.value = "";
+  fileSummaryEl.classList.add("hidden");
+  btnClearFile.classList.add("hidden");
+  passwordSectionEl.classList.add("hidden");
+  pdfOptionsSectionEl.classList.add("hidden");
+  dropZoneEl.classList.remove("hidden");
+  renderFontNotice([]);
+  hideStatus();
+  updateImportButton();
 }
 
-// ─── Import (sequential per-slide) ────────────────────────
+btnClearFile.addEventListener("click", () => {
+  if (!isBusy) resetImportFile();
+});
 
-let importQueue: { slides: any[]; options: any; current: number; totalElements: number } | null = null;
+btnTogglePwd.addEventListener("click", () => {
+  importPasswordEl.type =
+    importPasswordEl.type === "password" ? "text" : "password";
+});
 
-function setImporting(active: boolean) {
-    btnImport.style.display = active ? "none" : "";
-    btnCancel.style.display = active ? "" : "none";
-    btnImport.disabled = active;
+btnUnlock.addEventListener("click", () => {
+  if (!loadedFileBuffer || isBusy) return;
+  loadedPassword = importPasswordEl.value;
+  void parseLoadedFile(loadedPassword);
+});
+
+importPasswordEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && loadedFileBuffer && !isBusy) {
+    loadedPassword = importPasswordEl.value;
+    void parseLoadedFile(loadedPassword);
+  }
+});
+
+async function handleSelectedFile(file: File): Promise<void> {
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith(".pptx") && !lower.endsWith(".pdf") && !lower.endsWith(".ai")) {
+    setStatus("Please choose a .pptx or .pdf file.", { state: "error" });
+    return;
+  }
+
+  loadedFileName = file.name;
+  loadedFileExt = lower.endsWith(".pptx") ? "pptx" : "pdf";
+  loadedPassword = "";
+  loadedFileBuffer = await file.arrayBuffer();
+
+  dropZoneEl.classList.add("hidden");
+  btnClearFile.classList.remove("hidden");
+  fileSummaryEl.classList.remove("hidden");
+  fileSummaryNameEl.textContent = file.name;
+  fileSummaryMetaEl.textContent = `${(file.size / 1024).toFixed(1)} KB · Parsing…`;
+  pdfOptionsSectionEl.classList.toggle("hidden", loadedFileExt !== "pdf");
+  passwordSectionEl.classList.add("hidden");
+  renderFontNotice([]);
+  syncPdfModeCards();
+
+  await parseLoadedFile("");
 }
 
-btnImport.addEventListener("click", async () => {
-    if (parsedSlides.length === 0) return;
+async function parseLoadedFile(password: string): Promise<void> {
+  if (!loadedFileBuffer) return;
+  isBusy = true;
+  parsedSlides = [];
+  updateImportButton();
 
-    const checkCurves = document.getElementById("opt-curves") as HTMLInputElement;
-    const textAsCurves = checkCurves ? checkCurves.checked : false;
-
-    // Check if the user toggled the curves option, we need to re-parse.
-    if ((fileExt === "pdf" || fileExt === "ai") && textAsCurves !== lastParsedAsCurves) {
-        setImporting(true);
-        showStatus("Re-parsing PDF logic...", "info");
-        showProgress("Switching text mode…", 10);
-        try {
-            parsedSlides = await parsePdf(
-                fileBuffer!, 
-                (msg) => { progressText.textContent = msg; }, 
-                needsPassword === "pdf" ? passwordInput.value : undefined, 
-                textAsCurves
-            );
-            lastParsedAsCurves = textAsCurves;
-            showProgress("Done!", 100);
-            setTimeout(() => hideProgress(), 500);
-            renderSlidesPreview(); // update slide preview elements
-        } catch (err: any) {
-            showStatus(`Error re-parsing: ${err.message || String(err)}`, "error");
-            setImporting(false);
-            hideProgress();
-            return;
+  try {
+    if (loadedFileExt === "pptx") {
+      let workBuf = loadedFileBuffer;
+      const bytes = new Uint8Array(workBuf);
+      if (isOLE2(bytes)) {
+        if (!password) {
+          passwordSectionEl.classList.remove("hidden");
+          fileSummaryMetaEl.textContent = "Password-protected .pptx";
+          setStatus("Enter password to unlock .pptx", { state: "normal" });
+          isBusy = false;
+          updateImportButton();
+          return;
         }
+        setStatus("Decrypting .pptx locally…", { pct: 20 });
+        const decrypted = await decryptOffice(workBuf, password);
+        workBuf = decrypted.buffer.slice(
+          decrypted.byteOffset,
+          decrypted.byteOffset + decrypted.byteLength
+        ) as ArrayBuffer;
+        passwordSectionEl.classList.add("hidden");
+      }
+
+      setStatus("Parsing .pptx slides…", { pct: 45 });
+      const parsed = await parsePptx(workBuf, (msg) =>
+        setStatus(msg, { pct: 70 })
+      );
+      parsedSlides = parsed.slides;
+
+      const families =
+        parsed.fonts && parsed.fonts.length > 0
+          ? parsed.fonts
+          : collectSlideFonts(parsed.slides);
+      if (families.length > 0) {
+        postToPlugin({ kind: "checkFonts", families });
+      }
+    } else if (loadedFileExt === "pdf") {
+      const pdfMode = getSelectedPdfMode();
+      setStatus("Rendering PDF pages…", { pct: 20 });
+      const slides = await parsePdf(
+        loadedFileBuffer,
+        (msg) => setStatus(msg, { pct: 55 }),
+        password || undefined,
+        pdfMode === "vector",
+        pdfMode === "vector" ? pdfWithBgEl.checked : false,
+        pdfMode === "raster" ? pdfOverlayTextEl.checked : false
+      );
+      parsedSlides = slides;
+      passwordSectionEl.classList.add("hidden");
     }
 
-    const selected = getSelectedSlideIndices();
-    const slidesToImport = parsedSlides.filter(s => selected.has(s.index));
-    if (slidesToImport.length === 0) {
-        setImporting(false);
-        return;
-    }
-
-    const options: ImportOptions = {
-        layout: selectLayout.value as ImportOptions["layout"],
-        slideSpacing: parseInt(inputSpacing.value, 10) || 100,
-        scale: parseFloat(inputScale.value) || 1.0,
-        createFrames: checkFrames.checked,
-        textAsCurves,
-        boardSize: selectBoardSize ? selectBoardSize.value : "original"
-    };
-
-    // Start sequential import — first capture viewport origin
-    importQueue = { slides: slidesToImport, options, current: 0, totalElements: 0 };
-    setImporting(true);
-    showProgress("Preparing…", 0);
-
-    // Tell plugin to lock viewport origin, it will reply with importReady
-    const firstSlide = slidesToImport[0];
-    parent.postMessage({
-        kind: "startImport",
-        slideWidth: firstSlide?.width || 960,
-        slideHeight: firstSlide?.height || 540,
-        scale: options.scale,
-    }, "*");
-});
-
-btnCancel.addEventListener("click", () => {
-    if (!importQueue) return;
-    const done = importQueue.current;
-    const total = importQueue.slides.length;
-    const els = importQueue.totalElements;
-    importQueue = null;
-    setImporting(false);
-    hideProgress();
-    updateSelectedCount();
-    showStatus(`⚠ Cancelled. Imported ${done}/${total} slides (${els} elements)`, "info");
-});
-
-function sendNextSlide() {
-    if (!importQueue) return;
-    const { slides, options, current } = importQueue;
-
-    if (current >= slides.length) {
-        // Done!
-        showProgress("Done!", 100);
-        showStatus(`✓ Imported ${slides.length} slides, ${importQueue.totalElements} elements`, "success");
-        setTimeout(() => hideProgress(), 1000);
-        setImporting(false);
-        updateSelectedCount();
-        importQueue = null;
-        return;
-    }
-
-    const pct = Math.round((current / slides.length) * 100);
-    showProgress(`Importing slide ${current + 1}/${slides.length}…`, pct);
-    showStatus(`Importing slide ${current + 1}/${slides.length}…`, "info");
-
-    // Send slide data as-is — dataUrl strings (plain text) survive
-    // Penpot's message relay without serialization issues
-    parent.postMessage({
-        kind: "importSlide",
-        slide: slides[current],
-        slideNum: current + 1,
-        totalSlides: slides.length,
-        offsetIndex: current,
-        options,
-    }, "*");
-}
-
-// Handle slideImported response from plugin — triggers next slide
-function handleSlideImported(msg: { slideNum: number; totalSlides: number; elementCount: number; success: boolean; error?: string }) {
-    if (!importQueue) return; // cancelled
-
-    if (msg.success) {
-        importQueue.totalElements += msg.elementCount;
+    const totalEls = parsedSlides.reduce((acc, s) => acc + s.elements.length, 0);
+    const dims = parsedSlides[0]
+      ? `${Math.round(parsedSlides[0].width)}×${Math.round(parsedSlides[0].height)} px`
+      : "";
+    fileSummaryMetaEl.textContent = `${parsedSlides.length} slide(s) · ${totalEls} elements${dims ? ` · ${dims}` : ""}`;
+    setStatus(
+      `Ready: ${parsedSlides.length} slide(s) parsed (${totalEls} elements)`,
+      { pct: 100, state: "success" }
+    );
+  } catch (err: any) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/password/i.test(msg)) {
+      passwordSectionEl.classList.remove("hidden");
+      fileSummaryMetaEl.textContent = "Password required";
+      setStatus("Invalid or missing password.", { state: "error" });
     } else {
-        console.warn(`[Penpot IO] Slide ${msg.slideNum} failed: ${msg.error}`);
+      fileSummaryMetaEl.textContent = "Parse failed";
+      setStatus(msg, { state: "error" });
     }
-
-    importQueue.current++;
-    // Delay 200ms to let Penpot flush/render
-    setTimeout(() => sendNextSlide(), 200);
+  } finally {
+    isBusy = false;
+    updateImportButton();
+  }
 }
 
-// ─── Export ───────────────────────────────────────────────
-
-btnExport?.addEventListener("click", () => {
-    showStatus("Reading boards from Penpot…", "info");
-    btnExport.disabled = true;
-    parent.postMessage({ kind: "export" }, "*");
+importFileInput.addEventListener("change", () => {
+  const file = importFileInput.files?.[0];
+  if (file) void handleSelectedFile(file);
 });
 
-async function handleExportData(msg: { slides: SlideData[]; fileName: string }) {
-    if (!msg.slides || msg.slides.length === 0) {
-        showStatus("No boards selected. Select boards to export.", "error");
-        if (btnExport) btnExport.disabled = false;
-        return;
+dropZoneEl.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  dropZoneEl.classList.add("is-dragover");
+});
+dropZoneEl.addEventListener("dragleave", () => {
+  dropZoneEl.classList.remove("is-dragover");
+});
+dropZoneEl.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dropZoneEl.classList.remove("is-dragover");
+  const file = e.dataTransfer?.files?.[0];
+  if (file) void handleSelectedFile(file);
+});
+
+// Progressive Slide Import Driver
+function sendNextSlide(): void {
+  if (importCancelled || importCursor >= pendingImportSlides.length) {
+    postToPlugin({ kind: "finishImport" });
+    return;
+  }
+  const slide = pendingImportSlides[importCursor];
+  const slideNum = importCursor + 1;
+  const totalSlides = pendingImportSlides.length;
+  setStatus(`Importing slide ${slideNum}/${totalSlides}…`, {
+    pct: Math.round(((slideNum - 1) / totalSlides) * 100),
+  });
+  postToPlugin({
+    kind: "importSlide",
+    slide,
+    slideNum,
+    totalSlides,
+    offsetIndex: importCursor,
+    options: pendingImportOptions!,
+  });
+}
+
+btnImport.addEventListener("click", () => {
+  if (isBusy || parsedSlides.length === 0) return;
+  isBusy = true;
+  importCancelled = false;
+  pendingImportSlides = parsedSlides;
+  importCursor = 0;
+  importedElementsTotal = 0;
+  pendingImportOptions = {
+    slideSpacing: Math.max(0, Number(importSpacingEl.value) || 80),
+    layout: importLayoutEl.value as ImportOptions["layout"],
+    createFrames: true,
+    scale: Number(importScaleEl.value) || 1,
+    boardSize: importBoardSizeEl.value as ImportOptions["boardSize"],
+  };
+  updateImportButton();
+  setStatus("Preparing Penpot canvas…", { pct: 5 });
+
+  postToPlugin({
+    kind: "startImport",
+    slideWidth: parsedSlides[0].width,
+    slideHeight: parsedSlides[0].height,
+    options: pendingImportOptions,
+  });
+});
+
+btnCancelImport.addEventListener("click", () => {
+  if (!isBusy) return;
+  importCancelled = true;
+  setStatus("Cancelling after current slide…", { state: "normal" });
+});
+
+// ─── Sandbox Message Listener ───────────────────────────────────────────────
+
+window.addEventListener("message", async (event: MessageEvent) => {
+  const msg = event.data as PluginMessage | undefined;
+  if (!msg || typeof msg !== "object" || !("kind" in msg)) return;
+
+  switch (msg.kind) {
+    case "themechange": {
+      applyTheme(msg.theme);
+      break;
     }
 
-    try {
-        showProgress("Generating PPTX…", 30);
-        await exportToPptx(msg.slides, msg.fileName, (text) => {
-            progressText.textContent = text;
+    case "framesList": {
+      frames = msg.frames || [];
+      exportScope = msg.scope || exportScope;
+      scopeCurrentBtn.classList.toggle("is-active", exportScope === "currentPage");
+      scopeAllBtn.classList.toggle("is-active", exportScope === "allPages");
+      scopeAllBtn.textContent =
+        msg.pageCount > 1 ? `All Pages (${msg.pageCount})` : "All Pages";
+
+      pageMetaEl.textContent =
+        exportScope === "allPages"
+          ? `${msg.pageCount} pages · ${frames.length} board(s)`
+          : `${msg.pageName} · ${frames.length} board(s)`;
+
+      if (!userEditedFileName && msg.fileName) {
+        fileNameEl.value = msg.fileName.replace(/\.pptx$/i, "");
+      }
+
+      selectedIds.clear();
+      const preselected = frames.filter((f) => f.selected);
+      const initial = preselected.length > 0 ? preselected : frames;
+      for (const f of initial) selectedIds.add(f.id);
+
+      renderFramesList();
+      renderExportPreflight(msg.preflight);
+      break;
+    }
+
+    case "exportProgress": {
+      const pct = Math.round((msg.current / Math.max(1, msg.total)) * 75);
+      setStatus(msg.label, { pct });
+      break;
+    }
+
+    case "exportData": {
+      try {
+        setStatus("Generating .pptx archive…", { pct: 85 });
+        const result = await exportSlidesToPptx(
+          msg.slides,
+          {
+            frameIds: [],
+            mode: getSelectedMode(),
+            slideSize: slideSizeEl.value as SlideSizePreset,
+            sortOrder: sortOrderEl.value as SortOrder,
+            rasterScale: Number(rasterScaleEl.value) || 2,
+            fileName: msg.fileName,
+            fontPolicy: fontPolicyEl.value as ExportFontPolicy,
+            fallbackFont: fallbackFontEl.value || "Arial",
+          },
+          (log) => setStatus(log, { pct: 92 })
+        );
+        setStatus(
+          `Saved ${result.fileName} (${msg.slides.length} slide${msg.slides.length === 1 ? "" : "s"}, ${result.elementCount} elements)`,
+          { pct: 100, state: "success" }
+        );
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : String(err), {
+          state: "error",
         });
-        showProgress("Done!", 100);
-        setTimeout(() => hideProgress(), 500);
-        showStatus(`✓ Exported ${msg.slides.length} slides to ${msg.fileName}`, "success");
-    } catch (err: any) {
-        hideProgress();
-        showStatus(`Export error: ${err.message || err}`, "error");
-    } finally {
-        if (btnExport) btnExport.disabled = false;
+      } finally {
+        isBusy = false;
+        updateExportButton();
+      }
+      break;
     }
-}
 
-// ─── Scale slider ─────────────────────────────────────────
+    case "exportError": {
+      isBusy = false;
+      updateExportButton();
+      setStatus(msg.error, { state: "error" });
+      break;
+    }
 
-inputScale.addEventListener("input", () => {
-    scaleVal.textContent = `${Math.round(parseFloat(inputScale.value) * 100)}%`;
+    case "fontsChecked": {
+      if (msg.substitutions && msg.substitutions.length > 0) {
+        renderFontNotice(
+          msg.substitutions,
+          "Unavailable fonts will fall back to Work Sans"
+        );
+      } else {
+        renderFontNotice([]);
+      }
+      break;
+    }
+
+    case "importReady": {
+      sendNextSlide();
+      break;
+    }
+
+    case "slideImported": {
+      importedElementsTotal += msg.elementCount || 0;
+      importCursor++;
+      const pct = Math.round(
+        (importCursor / Math.max(1, pendingImportSlides.length)) * 100
+      );
+      setStatus(
+        `Imported slide ${importCursor}/${pendingImportSlides.length}…`,
+        { pct }
+      );
+      sendNextSlide();
+      break;
+    }
+
+    case "importDone": {
+      isBusy = false;
+      updateImportButton();
+      renderFontNotice(msg.substitutedFonts || []);
+      const label = importCancelled
+        ? `Cancelled after ${msg.slideCount} slide(s) (${msg.elementCount} elements)`
+        : `Imported ${msg.slideCount} slide(s) (${msg.elementCount} elements)`;
+      setStatus(label, {
+        pct: 100,
+        state: importCancelled ? "normal" : "success",
+      });
+      break;
+    }
+
+    case "importError": {
+      isBusy = false;
+      updateImportButton();
+      setStatus(msg.error, { state: "error" });
+      break;
+    }
+  }
 });
 
-// ─── Frames toggle ────────────────────────────────────────
+// ─── Bootstrap ──────────────────────────────────────────────────────────────
 
-const updateBoardSizeState = () => {
-    selectBoardSize.disabled = !checkFrames.checked;
-};
-checkFrames.addEventListener("change", updateBoardSizeState);
-updateBoardSizeState();
-
-// ─── Result handler ───────────────────────────────────────
-
-function handleResult(msg: { success: boolean; slideCount: number; elementCount: number; error?: string }) {
-    btnImport.disabled = false;
-    if (msg.success) {
-        showStatus(`✓ Imported ${msg.slideCount} slides, ${msg.elementCount} elements`, "success");
-    } else {
-        showStatus(`✗ Error: ${msg.error || "Unknown error"}`, "error");
-    }
-}
-
-// ─── Helpers ──────────────────────────────────────────────
-
-function showStatus(text: string, type: "success" | "error" | "info") {
-    if (!text) { statusEl.classList.remove("visible"); return; }
-    statusEl.textContent = text;
-    statusEl.className = `status visible ${type}`;
-}
-
-function showProgress(text: string, percent: number) {
-    progressEl.classList.add("visible");
-    progressFill.style.width = `${percent}%`;
-    progressText.textContent = text;
-}
-
-function hideProgress() {
-    progressEl.classList.remove("visible");
-}
-
-function formatSize(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
+syncModeCards();
+syncPdfModeCards();
+updateExportButton();
+updateImportButton();
+postToPlugin({ kind: "ready", scope: exportScope });
